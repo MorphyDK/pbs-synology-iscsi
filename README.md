@@ -8,7 +8,7 @@
 
 *Plain shell menus · CHAP · ext4 or XFS · keeps your data · repairs itself · live login dashboard · one-key self-update*
 
-![version](https://img.shields.io/badge/version-1.12.6-2f81f7?style=for-the-badge)
+![version](https://img.shields.io/badge/version-1.12.7-2f81f7?style=for-the-badge)
 ![debian](https://img.shields.io/badge/Debian-13%20trixie-d70a53?style=for-the-badge&logo=debian&logoColor=white)
 ![pbs](https://img.shields.io/badge/Proxmox%20Backup%20Server-4.x-e57000?style=for-the-badge)
 ![bash](https://img.shields.io/badge/Bash-5.x-4eaa25?style=for-the-badge&logo=gnubash&logoColor=white)
@@ -97,7 +97,7 @@ This script walks you through the whole setup with questions first and changes s
    ██████╔╝██████╔╝███████╗   Proxmox Backup Server  4.2.8
    ██╔═══╝ ██╔══██╗╚════██║   iSCSI storage on Synology
    ██║     ██████╔╝███████║   ● ALL SYSTEMS HEALTHY
-   ╚═╝     ╚═════╝ ╚══════╝   pbs-motd v1.12.6 · by MorphyDK
+   ╚═╝     ╚═════╝ ╚══════╝   pbs-motd v1.12.7 · by MorphyDK
   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   ╭─ Server
@@ -107,7 +107,7 @@ This script walks you through the whole setup with questions first and changes s
   │ System disk    ████░░░░░░░░░░░░░░░░░░░░  17%  4.8GB of 28GB
   │ Updates        ✔ up to date (checked 5h ago)
   │ Reboot         (shown in red when a newer kernel is installed than the one running)
-  │ Installer      ✔ v1.12.6 · newest version (checked 3h ago)
+  │ Installer      ✔ v1.12.7 · newest version (checked 3h ago)
   ╰─
 
   ╭─ iSCSI storage · /mnt/synology
@@ -299,7 +299,7 @@ In the **live dashboard** a key bar at the bottom shows what you can do: `m` men
    ██████╗ ██████╗ ███████╗   pbs  192.168.0.57
    ██╔══██╗██╔══██╗██╔════╝   Proxmox Backup Server  4.2.8
    ██████╔╝██████╔╝███████╗   ● ALL SYSTEMS HEALTHY
-   ╚═╝     ╚═════╝ ╚══════╝   pbs-motd v1.12.6 · by MorphyDK
+   ╚═╝     ╚═════╝ ╚══════╝   pbs-motd v1.12.7 · by MorphyDK
   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   ▄▄▄  synology-Thick  thick · ext4 · 20GB   ● connected
   █●█  █░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%  20GB free
@@ -481,6 +481,24 @@ The plan screen before the installation lists every change. Nothing is touched b
 ## Troubleshooting
 
 <details>
+<summary><b>The install stops with <code>crontab: command not found</code></b></summary>
+
+A minimal Debian has no cron, and the monitor is a cron job. From v1.12.7 the installer installs cron itself, before it touches any disk. On an older version, run `apt install cron` and start the installer again: it finds the existing filesystem and keeps your data.
+
+</details>
+
+<details>
+<summary><b>After a long NAS outage: what to check</b></summary>
+
+If the NAS was off for longer than the 10-minute wait, writes fail and the filesystem goes read-only. The monitor mounts it again by itself once the NAS is back. Afterwards:
+
+1. Check the real state, not one line in the log: `findmnt /mnt/<your-mount>` and `iscsiadm -m session`.
+2. A backup that was running can leave a half-written snapshot, and the next verify job then reports it as failed. Remove it with `proxmox-backup-client snapshot forget <snapshot>` (or in the web interface) and verify again.
+3. Stop the backup jobs before a long DSM update. 10 minutes is a wait, not a promise.
+
+</details>
+
+<details>
 <summary><b><code>apt update</code> fails with <code>401 Unauthorized</code> from <code>enterprise.proxmox.com</code></b></summary>
 
 The enterprise repository needs a paid subscription. The installer switches it off before its first `apt update`. To do it by hand:
@@ -607,6 +625,8 @@ The datastore itself is removed in the PBS web UI (Datastore › Remove). That d
 
 **Not yet verified on real hardware:** what happens through a full DSM update/reboot with a backup running, the automatic repair after a long outage, and XFS on very large LUNs. **Please test restores before you rely on any backup setup**, and open an issue if something behaves differently on your system.
 
+**Independent lab test by someone else:** MrPlanB tested the script in the video ["Proxmox Backup Server Synology NAS over iSCSI (Lab Test): I Pulled the NAS Mid-Backup"](https://www.youtube.com/watch?v=UnG7vLLRobQ) (v1.12.5, then the self-update to v1.12.6) on Proxmox Backup Server 4.2.14 on Debian 13, with a Linux iSCSI target standing in for the Synology. He tried a wrong CHAP password, a NAS reboot during a backup, and the NAS switched off for 4 and for 12 minutes, plus the self-update and its rollback. Real Synology and DSM were not part of his test, and he points out what he would fix first. Two of his findings were fixed in v1.12.7: the installer now installs cron itself, and the monitor log no longer reports a mount or reconnect that did not happen.
+
 `shellcheck` (0.10.0) is clean on v1.12.5 for the installer and the generated login screen (`pbs-motd`), checked by the author on a real server. From v1.12.6 the generated monitor script is clean too. The monitor script of a drive set up with an older version keeps its old text (two harmless SC2034 notes about unused variables) until you set that drive up again. To fix it right away: `sed -i -e 's/local now last i$/local now last/' -e 's/^    for i in \$(seq 1 "\$WRITE_TEST_SECS"); do/    for _ in $(seq 1 "$WRITE_TEST_SECS"); do/' /usr/local/bin/check-iscsi-session-*.sh`
 
 ---
@@ -623,6 +643,7 @@ The datastore itself is removed in the PBS web UI (Datastore › Remove). That d
 - Inspired by **Derek Seaman's** guide, [How To: Synology iSCSI LUN for Proxmox Backup Server Datastore](https://www.derekseaman.com/2025/08/how-to-synology-iscsi-lun-for-proxmox-backup-server-datastore.html). If you prefer the manual, step-by-step way, start there.
 - The "NO NAG" popup method comes from the **community-scripts** post-pbs-install script (MIT).
 - Written by **MorphyDK**, with the help of Claude.
+- Thank you to **MrPlanB** for [testing the script in a lab and publishing the results](https://www.youtube.com/watch?v=UnG7vLLRobQ) ("I Pulled the NAS Mid-Backup"). His two main findings are fixed in v1.12.7.
 
 Released under the **MIT License**. Use it at your own risk. Always keep a second copy of data that matters.
 

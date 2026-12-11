@@ -7,7 +7,7 @@
 # 
 # Thanks to Derek Seaman's Tech Blog who inspired me to make this.
 #
-# Version 1.12.6  27/10-2026
+# Version 1.12.7  11/12-2026
 # Author MorphyDK
 #
 # Usage:  ./pbs-post-install.sh              interactive installer
@@ -21,6 +21,15 @@
 #         ./pbs-post-install.sh --motd-remove  remove the login screen again
 #         ./pbs-post-install.sh --motd-update  silent update of the login screen, keeps settings
 #         ./pbs-post-install.sh --help
+#
+# Changes in 1.12.7:   (found in a lab test by MrPlanB - thank you)
+#  - The installer installs cron itself, before any disk is touched. A minimal Debian has no cron,
+#    and the install stopped at step 6 ("crontab: command not found") with the LUN already
+#    formatted and mounted. Remove a drive and Uninstall also work on a server without cron
+#  - The monitor no longer logs "Successfully mounted" / "Successfully reconnected" while the NAS
+#    is off: a mount with "nofail" returns success for a missing disk, and a login command's exit
+#    code is not proof of a session. It now checks that the disk is really mounted and the session
+#    is LOGGED_IN before it writes a success line
 #
 # Changes in 1.12.6:
 #  - ShellCheck: the generated monitor script no longer has two unused variables (SC2034).
@@ -225,7 +234,7 @@
 set -eE
 export LC_ALL=C.UTF-8
 
-VERSION="1.12.6"
+VERSION="1.12.7"
 LOG_FILE="/var/log/pbs-post-install.log"
 FS_LABEL="pbs-data"
 FOUR_TIB=4398046511104
@@ -1684,6 +1693,28 @@ setup_options() {
     done
 }
 
+# The monitor is a cron job, and a minimal Debian has no cron. Done here, before any disk is
+# touched, so a missing cron can never stop the install halfway.
+ensure_cron() {
+    if ! command -v crontab >/dev/null 2>&1; then
+        run_quiet "Installing cron (the monitor runs from cron)" \
+            "${APT_ENV[@]}" apt-get "${APT_OPTS[@]}" install cron
+    fi
+    if ! command -v crontab >/dev/null 2>&1; then
+        err "cron could not be installed, and the monitor needs it. Install it with:  apt install cron"
+        err "Nothing on any disk has been changed."
+        exit 1
+    fi
+    systemctl enable --now cron >> "$LOG_FILE" 2>&1 || true
+}
+
+# Sets the crontab from a file - but only if there is a crontab command at all
+# (removing a drive or uninstalling on a server without cron has nothing to remove).
+crontab_set() {
+    command -v crontab >/dev/null 2>&1 || return 0
+    crontab "$1"
+}
+
 setup_tools() {
     local rc
     render_setup 2
@@ -1696,6 +1727,9 @@ setup_tools() {
         fi
         if [[ $rc -eq 0 || $rc -eq 21 ]] && command -v parted >/dev/null 2>&1 && command -v mkfs.xfs >/dev/null 2>&1; then
             ok "iSCSI tools are installed - nothing is changed here in a dry run"
+            if ! command -v crontab >/dev/null 2>&1; then
+                info "cron is not installed - the real installer would install it."
+            fi
             INITIATOR_IQN=$(awk -F= '/^InitiatorName=/ {print $2}' /etc/iscsi/initiatorname.iscsi 2>/dev/null || true)
             ok "This server's initiator name: ${WHITE}${INITIATOR_IQN:-unknown}${NC}"
             echo
@@ -1731,6 +1765,7 @@ setup_tools() {
         run_quiet "Installing open-iscsi, parted and xfsprogs" \
             "${APT_ENV[@]}" apt-get "${APT_OPTS[@]}" install open-iscsi parted xfsprogs
     fi
+    ensure_cron
     run_quiet "Loading iSCSI kernel modules" bash -c 'modprobe iscsi_tcp && modprobe scsi_transport_iscsi'
     grep -qxF "iscsi_tcp" /etc/modules || echo "iscsi_tcp" >> /etc/modules
     grep -qxF "scsi_transport_iscsi" /etc/modules || echo "scsi_transport_iscsi" >> /etc/modules
@@ -2807,6 +2842,14 @@ notify() {
     return 0
 }
 
+# The session exists AND is logged in (a login command that "succeeds" is not proof)
+session_logged_in() {
+    timeout 20 iscsiadm -m session -P 3 2>/dev/null | awk -v t="$TARGET" '
+        /^[[:space:]]*Target:/ { in_t = ($2 == t) }
+        in_t && /iSCSI Session State:/ { st = $NF }
+        END { exit !(st == "LOGGED_IN") }'
+}
+
 # Exact IQN match (field 4 of "iscsiadm -m session")
 session_present() {
     timeout 20 iscsiadm -m session 2>/dev/null | awk -v t="$TARGET" '$4 == t { f = 1 } END { exit !f }'
@@ -2906,13 +2949,14 @@ repair() {
     fi
     timeout 30 iscsiadm -m node -T "$TARGET" -p "$PORTAL" --logout >/dev/null 2>&1
     sleep 2
-    if ! do_login; then
+    if ! do_login || ! session_logged_in; then
         log_message "Repair failed: could not log in to $TARGET"
         return 1
     fi
     udevadm settle --timeout=20 >/dev/null 2>&1
     for _ in 1 2 3 4 5 6 7 8 9 10; do
-        if timeout -k 5 60 mount "$MOUNT_PATH" >/dev/null 2>&1; then
+        # mount returns 0 for a "nofail" entry whose disk is missing, so check that it is really mounted
+        if timeout -k 5 60 mount "$MOUNT_PATH" >/dev/null 2>&1 && is_mounted; then
             break
         fi
         sleep 3
@@ -2943,7 +2987,7 @@ if ! session_present; then
     else
         log_message "iSCSI session for $TARGET not found. Attempting to reconnect..."
         # Timeout so a login to an unreachable Synology can never block the monitor
-        if do_login; then
+        if do_login && session_logged_in; then
             log_message "Successfully reconnected to $TARGET"
             udevadm settle --timeout=20 >/dev/null 2>&1
             sleep 2
@@ -2967,7 +3011,8 @@ fi
 if [ "$problem" -eq 0 ] && ! is_mounted; then
     log_message "Mount point $MOUNT_PATH not mounted. Attempting to mount..."
     # Timeout so a hanging mount can never block the monitor
-    if timeout -k 5 60 mount "$MOUNT_PATH" >/dev/null 2>&1; then
+    # mount returns 0 for a "nofail" entry whose disk is missing, so check that it is really mounted
+    if timeout -k 5 60 mount "$MOUNT_PATH" >/dev/null 2>&1 && is_mounted; then
         log_message "Successfully mounted $MOUNT_PATH"
     else
         log_message "Failed to mount $MOUNT_PATH"
@@ -5883,7 +5928,7 @@ run_remove_drive() {
     # ---- 2. monitor: cron first, so it cannot "repair" the drive we are taking away
     tmp=$(mktemp)
     cron_without_monitor "$name" > "$tmp"
-    crontab "$tmp"
+    crontab_set "$tmp"
     rm -f "$tmp"
     flock -w 30 "/run/lock/iscsi-monitor-${name}.lock" true 2>/dev/null || true
     ok "Monitor stopped (cron job removed)"
@@ -5913,7 +5958,7 @@ run_remove_drive() {
             fi
             tmp=$(mktemp)
             { cron_without_monitor "$name"; echo "*/1 * * * * ${script} # iSCSI monitor for ${name}"; } > "$tmp"
-            crontab "$tmp"
+            crontab_set "$tmp"
             rm -f "$tmp"
             echo
             err "${MOUNT_PATH} is still mounted. Stopped here:"
@@ -6015,6 +6060,9 @@ dry_run_plan() {
         P "run apt full-upgrade (can take a few minutes; a reboot may be advised afterwards)"
     fi
     if [[ $DO_ISCSI -eq 1 ]]; then
+        if ! command -v crontab >/dev/null 2>&1; then
+            P "install cron (this server has none, and the monitor runs from cron)"
+        fi
         P "set only this target to log in automatically at boot and wait up to $(( REPLACEMENT_TIMEOUT / 60 )) min for the NAS to come back"
         if [[ $CHAP_MODE -eq 1 ]]; then
             if [[ ${CHAP_KEEP:-0} -eq 1 ]]; then
@@ -6101,7 +6149,7 @@ u_cron_drop() {   # u_cron_drop NAME - remove the monitor's cron line
     local tmp
     tmp=$(mktemp)
     cron_without_monitor "$1" > "$tmp"
-    crontab "$tmp"
+    crontab_set "$tmp"
     rm -f "$tmp"
 }
 
@@ -6109,7 +6157,7 @@ u_cron_back() {   # u_cron_back NAME SCRIPT - put the monitor's cron line back
     local tmp
     tmp=$(mktemp)
     { cron_without_monitor "$1"; echo "*/1 * * * * ${2} # iSCSI monitor for ${1}"; } > "$tmp"
-    crontab "$tmp"
+    crontab_set "$tmp"
     rm -f "$tmp"
 }
 
