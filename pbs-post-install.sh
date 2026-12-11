@@ -7,7 +7,7 @@
 # 
 # Thanks to Derek Seaman's Tech Blog who inspired me to make this.
 #
-# Version 1.12.7  11/12-2026
+# Version 1.13.0  11/12-2026
 # Author MorphyDK
 #
 # Usage:  ./pbs-post-install.sh              interactive installer
@@ -15,12 +15,23 @@
 #         ./pbs-post-install.sh --fix-login  re-enter the CHAP login of an installed target
 #         ./pbs-post-install.sh --add-drive  connect one more Synology LUN
 #         ./pbs-post-install.sh --remove-drive  take a drive away again
+#         ./pbs-post-install.sh --refresh-monitor  give existing drives the monitor script of this version
 #         ./pbs-post-install.sh --uninstall  remove everything this installer set up (backups on the Synology stay)
-#         ./pbs-post-install.sh --dry-run    with the installer, --add-drive, --remove-drive or --uninstall: change nothing
+#         ./pbs-post-install.sh --dry-run    with the installer, --add-drive, --remove-drive, --refresh-monitor or --uninstall: change nothing
 #         ./pbs-post-install.sh --motd       install / update only the login screen
 #         ./pbs-post-install.sh --motd-remove  remove the login screen again
 #         ./pbs-post-install.sh --motd-update  silent update of the login screen, keeps settings
 #         ./pbs-post-install.sh --help
+#
+# Changes in 1.13.0:
+#  - New: --refresh-monitor (also in pbs-menu > Drives > Update the drive monitors). Drives keep the
+#    monitor text of the version that set them up. This replaces ONLY the monitor script of each
+#    drive with the one of this version (for example the honest log lines of 1.12.7). The datastore,
+#    mount, fstab line, cron line, iSCSI login and the Synology are not touched. It keeps the old
+#    script as a .bak-<date> copy, checks the new one with bash -n before swapping it in, runs the
+#    monitor once and shows the result. --dry-run only lists what would change.
+#    The update of the login screen (pbs-motd --update-installer) now tells you when a drive's
+#    monitor is older than the installer
 #
 # Changes in 1.12.7:   (found in a lab test by MrPlanB - thank you)
 #  - The installer installs cron itself, before any disk is touched. A minimal Debian has no cron,
@@ -234,7 +245,7 @@
 set -eE
 export LC_ALL=C.UTF-8
 
-VERSION="1.12.7"
+VERSION="1.13.0"
 LOG_FILE="/var/log/pbs-post-install.log"
 FS_LABEL="pbs-data"
 FOUR_TIB=4398046511104
@@ -4162,6 +4173,7 @@ screen_drives() {   # the Drives submenu: details, add, CHAP login, remove
             "Add a drive|Connect another Synology LUN and create or re-attach its datastore" \
             "Change the CHAP login|Type the username/password again (Synology log: CHAP required but absent)" \
             "Remove a drive|Disconnect a LUN from this server and remove its datastore from PBS" \
+            "Update the drive monitors|Give existing drives the monitor script of this version (only that file changes)" \
             "Uninstall everything|Remove all drives, the login screen and the installer (backups on the Synology stay)" \
             "Back"
         case "$c" in
@@ -4169,7 +4181,8 @@ screen_drives() {   # the Drives submenu: details, add, CHAP login, remove
             1) drive_tool --add-drive; return 0 ;;
             2) drive_tool --fix-login; return 0 ;;
             3) drive_tool --remove-drive; return 0 ;;
-            4) drive_tool --uninstall; return 0 ;;
+            4) drive_tool --refresh-monitor; return 0 ;;
+            5) drive_tool --uninstall; return 0 ;;
             *) return 0 ;;
         esac
     done
@@ -5098,6 +5111,7 @@ run_motd_only() {
 # --motd-update : silent update of the login screen + installer copy, keeps all settings.
 # Used by "pbs-motd --update-installer" (the one-key update) and the optional auto-install.
 run_motd_update() {
+    local n
     if [[ $EUID -ne 0 ]]; then
         echo "--motd-update needs root." >&2
         return 2
@@ -5106,6 +5120,11 @@ run_motd_update() {
     install_motd_files
     install_self_copy
     echo "pbs-post-install v${VERSION}: login screen and installer updated."
+    n=$(monitors_outdated_count)
+    if [[ "$n" -gt 0 ]]; then
+        echo "  Note: ${n} drive monitor(s) have older monitor text than this version. To update only the monitor script:"
+        echo "        pbs-post-install.sh --refresh-monitor      (add --dry-run to just look)"
+    fi
 }
 
 run_motd_remove() {
@@ -5996,7 +6015,7 @@ run_remove_drive() {
         rmdir "/etc/systemd/system/${f}.service.d" 2>/dev/null || true
     done
     systemctl daemon-reload
-    rm -f "$script" "/etc/pbs-iscsi-monitor-${name}.conf" "/run/lock/iscsi-monitor-${name}.lock" \
+    rm -f "$script" "$script".bak-* "/etc/pbs-iscsi-monitor-${name}.conf" "/run/lock/iscsi-monitor-${name}.lock" \
           "/run/iscsi-monitor-${name}.state" "/run/iscsi-monitor-${name}.state."*
     ok "Monitor files and boot-order file removed"
 
@@ -6186,7 +6205,7 @@ u_monitor_files_drop() {  # u_monitor_files_drop NAME SCRIPT
         rm -f "/etc/systemd/system/${f}.service.d/10-iscsi-${1}.conf"
         rmdir "/etc/systemd/system/${f}.service.d" 2>/dev/null || true
     done
-    rm -f "$2" "/etc/pbs-iscsi-monitor-${1}.conf" "/run/lock/iscsi-monitor-${1}.lock" \
+    rm -f "$2" "$2".bak-* "/etc/pbs-iscsi-monitor-${1}.conf" "/run/lock/iscsi-monitor-${1}.lock" \
           "/run/iscsi-monitor-${1}.state" "/run/iscsi-monitor-${1}.state."*
 }
 
@@ -6445,6 +6464,189 @@ run_uninstall() {
     echo
 }
 
+# ===========================================================================
+# REFRESH MONITOR  (--refresh-monitor)
+# Rewrites ONLY the monitor script of drives that are already set up, so they get the monitor
+# text of this version. The datastore, mount, fstab line, cron line and iSCSI login are not touched.
+# ===========================================================================
+
+# refresh_field FILE KEY: prints the value of a TARGET= / PORTAL= / MOUNT_PATH= line of a monitor
+# script. The installer wrote these lines with printf %q; anything that is not a plain value is
+# refused, and nothing from the file is ever executed.
+refresh_field() {
+    local line val re='^[-A-Za-z0-9._:/@+,=\\]+$'
+    line=$(grep -m1 -E "^$2=" "$1" 2>/dev/null) || return 1
+    val=${line#*=}
+    [[ "$val" =~ $re ]] || return 1
+    printf '%s' "${val//\\/}"
+}
+
+# The installer version that wrote a monitor script (from its second line), or "older"
+refresh_script_version() {
+    local v
+    v=$(sed -n '2,3p' "$1" 2>/dev/null | grep -o 'pbs-post-install v[0-9][0-9.]*' | head -n 1 | sed 's/^pbs-post-install v//' || true)
+    echo "${v:-older}"
+}
+
+# How many monitor scripts differ from the text this version would write (the version number in
+# the second line does not count). Scripts that cannot be read safely are not counted.
+monitors_outdated_count() {
+    local f n=0 T P M tmp
+    tmp=$(mktemp)
+    for f in /usr/local/bin/check-iscsi-session-*.sh; do
+        [[ -f "$f" ]] || continue
+        T=$(refresh_field "$f" TARGET) || continue
+        P=$(refresh_field "$f" PORTAL) || continue
+        M=$(refresh_field "$f" MOUNT_PATH) || continue
+        TARGET_IQN="$T"; PORTAL_IP="$P"; MOUNT_PATH="$M"
+        write_monitor_script "$tmp"
+        if ! cmp -s <(sed '2d' "$f") <(sed '2d' "$tmp"); then n=$(( n + 1 )); fi
+    done
+    rm -f "$tmp"
+    echo "$n"
+}
+
+run_refresh_monitor() {
+    local -a scripts=() todo_f=() todo_t=() todo_p=() todo_m=()
+    local f name conf oldv T P M new bak rc i tmp before newlog line
+    local n_same=0 n_skip=0 n_fail=0 n_done=0 stamp
+
+    if [[ $EUID -ne 0 ]]; then
+        echo "--refresh-monitor needs root. Run:  sudo $0 --refresh-monitor" >&2
+        return 2
+    fi
+    if [[ $DRY_RUN -eq 0 && ( ! -t 0 || ! -t 1 ) ]]; then
+        echo "--refresh-monitor asks a question - run it in a terminal (or add --dry-run to only look)." >&2
+        return 2
+    fi
+    touch "$LOG_FILE"; chmod 600 "$LOG_FILE"
+    INSTALL_STARTED=1
+    echo "=== refresh-monitor v${VERSION} started $(date '+%F %T')" >> "$LOG_FILE"
+
+    for f in /usr/local/bin/check-iscsi-session-*.sh; do
+        if [[ -f "$f" ]]; then scripts+=("$f"); fi
+    done
+    if [[ -t 1 ]]; then printf '\033[2J\033[H'; fi
+    CURRENT_TASK="Update the drive monitors"
+    render_banner
+    echo
+    if [[ ${#scripts[@]} -eq 0 ]]; then
+        info "No drive set up by this installer was found - nothing to update."
+        return 0
+    fi
+    echo "  ${WHITE}Drive monitors${NC}  ${DIM}(this installer is v${VERSION})${NC}"
+    echo
+
+    tmp=$(mktemp)
+    for f in "${scripts[@]}"; do
+        name=$(basename "$f" .sh); name=${name#check-iscsi-session-}
+        conf="/etc/pbs-iscsi-monitor-${name}.conf"
+        oldv=$(refresh_script_version "$f")
+        T=$(refresh_field "$f" TARGET) || T=""
+        P=$(refresh_field "$f" PORTAL) || P=""
+        M=$(refresh_field "$f" MOUNT_PATH) || M=""
+        if [[ ! "$T" =~ ^(iqn\.[0-9]{4}-[0-9]{2}\.[^[:space:]]+|eui\.[0-9A-Fa-f]+|naa\.[0-9A-Fa-f]+)$ || -z "$P" || "$M" != /* || "$(basename "$M")" != "$name" ]]; then
+            echo "  ${YELLOW}⚠${NC} ${name}  ${DIM}v${oldv}${NC}  skipped - the target, portal or mount path in the script could not be read safely"
+            n_skip=$(( n_skip + 1 ))
+            continue
+        fi
+        if [[ ! -f "$conf" ]] && grep -E '^NOTIFY_(URL|MAIL)=' "$f" | grep -qvE '=""$'; then
+            echo "  ${YELLOW}⚠${NC} ${name}  ${DIM}v${oldv}${NC}  skipped - its alert settings are stored inside the old script; set the drive up again to keep them"
+            n_skip=$(( n_skip + 1 ))
+            continue
+        fi
+        TARGET_IQN="$T"; PORTAL_IP="$P"; MOUNT_PATH="$M"
+        write_monitor_script "$tmp"
+        if cmp -s <(sed '2d' "$f") <(sed '2d' "$tmp"); then
+            echo "  ${GREEN}✔${NC} ${name}  ${DIM}v${oldv}${NC}  already has the current text"
+            n_same=$(( n_same + 1 ))
+            continue
+        fi
+        echo "  ${CYAN}➜${NC} ${name}  ${DIM}v${oldv} → v${VERSION}${NC}  will be updated  ${DIM}(${T##*:} · ${M})${NC}"
+        todo_f+=("$f"); todo_t+=("$T"); todo_p+=("$P"); todo_m+=("$M")
+    done
+    rm -f "$tmp"
+    echo
+
+    if [[ ${#todo_f[@]} -eq 0 ]]; then
+        if [[ $n_skip -gt 0 ]]; then
+            warn "Nothing was changed. ${n_skip} drive(s) were skipped - see above."
+            return 1
+        fi
+        ok "All drive monitors are up to date. Nothing was changed."
+        return 0
+    fi
+
+    if [[ $DRY_RUN -eq 1 ]]; then
+        DRY_N=0
+        for f in "${todo_f[@]}"; do
+            P "keep a copy of ${f} as ${f}.bak-<date>, write the new monitor next to it, check it with bash -n, then swap it in"
+            P "run the monitor once and show its result"
+        done
+        echo "  ${DIM}Not changed: datastore, mount, fstab, cron line, iSCSI login, the Synology.${NC}"
+        echo
+        echo "  ${CYAN}Dry run finished. Nothing was changed.${NC}  Run  ${WHITE}$0 --refresh-monitor${NC}  to do it for real."
+        return 0
+    fi
+
+    echo "  ${DIM}Only the monitor script is replaced (the old one is kept as a .bak-<date> copy next to it).${NC}"
+    echo "  ${DIM}The datastore, mount, fstab line, cron line, iSCSI login and the Synology are not touched.${NC}"
+    echo
+    if ! ask_yn "Update ${#todo_f[@]} monitor script(s) now?"; then
+        echo "  ${YELLOW}Cancelled - nothing was changed.${NC}"
+        return 0
+    fi
+    echo
+
+    stamp=$(date +%Y%m%d-%H%M%S)
+    for i in "${!todo_f[@]}"; do
+        f="${todo_f[i]}"
+        TARGET_IQN="${todo_t[i]}"; PORTAL_IP="${todo_p[i]}"; MOUNT_PATH="${todo_m[i]}"
+        name=$(basename "$MOUNT_PATH")
+        new="${f}.new.$$"
+        bak="${f}.bak-${stamp}"
+        write_monitor_script "$new"
+        chmod 755 "$new"
+        if ! bash -n "$new" || ! grep -q 'session_logged_in' "$new"; then
+            rm -f "$new"
+            err "${name}: the new monitor script did not pass the syntax check - the old one was left in place"
+            n_fail=$(( n_fail + 1 ))
+            continue
+        fi
+        if ! cp -p "$f" "$bak"; then
+            rm -f "$new"
+            err "${name}: could not keep a copy of the old script - nothing was changed for this drive"
+            n_fail=$(( n_fail + 1 ))
+            continue
+        fi
+        mv -f "$new" "$f"
+        ok "${name}: monitor updated to v${VERSION}  ${DIM}(old copy: ${bak})${NC}"
+        # The monitor's exit code is not a health signal (it is a cron job); its log is. So run it
+        # once and show what it wrote. A healthy drive writes nothing.
+        before=0
+        if [[ -f /var/log/iscsi-monitor.log ]]; then before=$(wc -l < /var/log/iscsi-monitor.log); fi
+        rc=0
+        timeout 90 "$f" || rc=$?
+        if [[ $rc -ne 0 ]]; then
+            warn "${name}: the test run did not finish normally (exit code ${rc}) - check: $(self_name) --status"
+        fi
+        newlog=""
+        if [[ -f /var/log/iscsi-monitor.log ]]; then newlog=$(tail -n +"$((before + 1))" /var/log/iscsi-monitor.log | tail -n 5); fi
+        if [[ -z "$newlog" ]]; then
+            ok "${name}: test run finished - the monitor wrote nothing to its log (a healthy drive logs nothing)"
+        else
+            warn "${name}: test run finished - the monitor logged this (the drive is not healthy right now):"
+            while IFS= read -r line; do echo "      ${DIM}${line}${NC}"; done <<< "$newlog"
+        fi
+        n_done=$(( n_done + 1 ))
+    done
+    echo
+    echo "  ${WHITE}Updated ${n_done}${NC} · already current ${n_same} · skipped ${n_skip} · failed ${n_fail}"
+    echo "  ${DIM}To go back: copy the .bak-<date> file over the script (cron picks it up on the next minute).${NC}"
+    if [[ $n_fail -gt 0 ]]; then return 1; fi
+    return 0
+}
+
 usage() {
     cat <<EOF
 PBS Post-Install v${VERSION}
@@ -6456,8 +6658,10 @@ PBS Post-Install v${VERSION}
                                      target (Synology log: "CHAP required but absent")
   ./pbs-post-install.sh --add-drive  connect one more Synology LUN (own mount path, datastore, monitor)
   ./pbs-post-install.sh --remove-drive  take a drive away again (datastore, monitor, mount, iSCSI login)
+  ./pbs-post-install.sh --refresh-monitor  give existing drives the monitor script of this version
+                                     (only the monitor script is replaced, nothing else is touched)
   ./pbs-post-install.sh --uninstall  remove everything this installer set up (backups on the Synology stay)
-  ./pbs-post-install.sh --dry-run    add to the installer, --add-drive, --remove-drive or --uninstall:
+  ./pbs-post-install.sh --dry-run    add to the installer, --add-drive, --remove-drive, --refresh-monitor or --uninstall:
                                      shows what would happen and changes nothing
   ./pbs-post-install.sh --motd       install / update only the login dashboard + menu
   ./pbs-post-install.sh --motd-remove  remove the login screen (restores /etc/motd)
@@ -6480,8 +6684,8 @@ main() {
     set -- "${rest[@]}"
     if [[ $DRY_RUN -eq 1 ]]; then
         case "${1:-}" in
-            ""|--add-drive|--remove-drive|--uninstall) ;;
-            *) echo "--dry-run works with: (no option), --add-drive, --remove-drive and --uninstall" >&2; exit 2 ;;
+            ""|--add-drive|--remove-drive|--uninstall|--refresh-monitor) ;;
+            *) echo "--dry-run works with: (no option), --add-drive, --remove-drive, --refresh-monitor and --uninstall" >&2; exit 2 ;;
         esac
         echo "DRY RUN: nothing on this server will be changed." >&2
     fi
@@ -6490,6 +6694,10 @@ main() {
         --add-drive) ADD_DRIVE=1 ;;
         --remove-drive)
             run_remove_drive || rc=$?
+            exit "$rc"
+            ;;
+        --refresh-monitor)
+            run_refresh_monitor || rc=$?
             exit "$rc"
             ;;
         --uninstall)

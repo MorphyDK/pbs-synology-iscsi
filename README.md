@@ -8,7 +8,7 @@
 
 *Plain shell menus · CHAP · ext4 or XFS · keeps your data · repairs itself · live login dashboard · one-key self-update*
 
-![version](https://img.shields.io/badge/version-1.12.7-2f81f7?style=for-the-badge)
+![version](https://img.shields.io/badge/version-1.13.0-2f81f7?style=for-the-badge)
 ![debian](https://img.shields.io/badge/Debian-13%20trixie-d70a53?style=for-the-badge&logo=debian&logoColor=white)
 ![pbs](https://img.shields.io/badge/Proxmox%20Backup%20Server-4.x-e57000?style=for-the-badge)
 ![bash](https://img.shields.io/badge/Bash-5.x-4eaa25?style=for-the-badge&logo=gnubash&logoColor=white)
@@ -97,7 +97,7 @@ This script walks you through the whole setup with questions first and changes s
    ██████╔╝██████╔╝███████╗   Proxmox Backup Server  4.2.8
    ██╔═══╝ ██╔══██╗╚════██║   iSCSI storage on Synology
    ██║     ██████╔╝███████║   ● ALL SYSTEMS HEALTHY
-   ╚═╝     ╚═════╝ ╚══════╝   pbs-motd v1.12.7 · by MorphyDK
+   ╚═╝     ╚═════╝ ╚══════╝   pbs-motd v1.13.0 · by MorphyDK
   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   ╭─ Server
@@ -107,7 +107,7 @@ This script walks you through the whole setup with questions first and changes s
   │ System disk    ████░░░░░░░░░░░░░░░░░░░░  17%  4.8GB of 28GB
   │ Updates        ✔ up to date (checked 5h ago)
   │ Reboot         (shown in red when a newer kernel is installed than the one running)
-  │ Installer      ✔ v1.12.7 · newest version (checked 3h ago)
+  │ Installer      ✔ v1.13.0 · newest version (checked 3h ago)
   ╰─
 
   ╭─ iSCSI storage · /mnt/synology
@@ -299,7 +299,7 @@ In the **live dashboard** a key bar at the bottom shows what you can do: `m` men
    ██████╗ ██████╗ ███████╗   pbs  192.168.0.57
    ██╔══██╗██╔══██╗██╔════╝   Proxmox Backup Server  4.2.8
    ██████╔╝██████╔╝███████╗   ● ALL SYSTEMS HEALTHY
-   ╚═╝     ╚═════╝ ╚══════╝   pbs-motd v1.12.7 · by MorphyDK
+   ╚═╝     ╚═════╝ ╚══════╝   pbs-motd v1.13.0 · by MorphyDK
   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   ▄▄▄  synology-Thick  thick · ext4 · 20GB   ● connected
   █●█  █░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%  20GB free
@@ -337,6 +337,8 @@ Menu item **2 Drives** (or `pbs-menu`, then `2`) opens a small submenu:
 | **Add a drive** | Connects one more Synology LUN: its own mount path, datastore and monitor. Only the drive questions are asked (no repository, upgrade or popup). Same as `pbs-post-install.sh --add-drive` |
 | **Change the CHAP login** | Type the username/password again. Same as `--fix-login` |
 | **Remove a drive** | Takes a drive away again. Same as `pbs-post-install.sh --remove-drive` |
+| **Update the drive monitors** | Gives drives that are already set up the monitor script of this version. Only that one file changes. Same as `pbs-post-install.sh --refresh-monitor` |
+| **Uninstall everything** | Removes everything this installer set up. Same as `pbs-post-install.sh --uninstall` |
 
 **Add a drive** suggests `/mnt/synology2` and `synology-backup-2` for the second drive. Use **one iSCSI target per LUN** on the Synology if you can: it keeps each drive independent when one has to be repaired.
 
@@ -369,6 +371,15 @@ When a newer version exists:
 
 Only `/usr/local/sbin/pbs-motd`, `/usr/local/sbin/pbs-post-install.sh` and the login-screen settings are touched. Your iSCSI connection, mount, monitor, datastores and backups are not. Your settings are kept. The run is logged in `/var/log/pbs-motd-update.log`.
 
+**After an update, existing drives keep their old monitor script.** The monitor of a drive is written when the drive is set up, so an update of the installer does not change it. When the new installer has a better monitor text, `pbs-motd --update-installer` tells you so, and one command brings it over:
+
+```bash
+pbs-post-install.sh --refresh-monitor --dry-run   # only look: which drives would get a new monitor script
+pbs-post-install.sh --refresh-monitor             # do it (or: pbs-menu › 2 Drives › Update the drive monitors)
+```
+
+It replaces **only** `/usr/local/bin/check-iscsi-session-<name>.sh`. The datastore (and its prune, garbage-collection and verify jobs), the mount, the fstab line, the cron line, the iSCSI login and everything on the Synology are not touched. For each drive it keeps the old script next to the new one as `check-iscsi-session-<name>.sh.bak-<date>`, checks the new script with `bash -n`, swaps it in in one step, runs the monitor once and shows what it wrote to `/var/log/iscsi-monitor.log` (a healthy drive writes nothing). It asks before it changes anything, and a drive whose script it cannot read safely, or whose alert settings are stored inside the old script, is skipped with a reason. To go back, copy the `.bak` file over the script; cron uses it from the next minute.
+
 **Auto-install** is a separate switch and is **off by default**: with it on, the daily job installs a newer version by itself, with the same checks and rollback. This is a root script on your backup server. Leave it off if you want to read a release before it runs, and install with `i` when you are ready.
 
 The file is downloaded over HTTPS from this repository's release tag. You trust the repository owner, as you do when you run the script the first time.
@@ -383,8 +394,9 @@ The file is downloaded over HTTPS from this repository's release tag. You trust 
 ./pbs-post-install.sh --fix-login     type the CHAP username/password again
 ./pbs-post-install.sh --add-drive     connect one more Synology LUN
 ./pbs-post-install.sh --remove-drive  remove a drive (datastore, monitor, mount, iSCSI login)
+./pbs-post-install.sh --refresh-monitor  give existing drives the monitor script of this version (only that file changes)
 ./pbs-post-install.sh --uninstall     remove everything this script added (backups on the Synology stay)
-./pbs-post-install.sh --dry-run       add to the installer, --add-drive, --remove-drive or --uninstall:
+./pbs-post-install.sh --dry-run       add to the installer, --add-drive, --remove-drive, --refresh-monitor or --uninstall:
                                       show every step first, change nothing
 ./pbs-post-install.sh --motd          install or update only the login screen
 ./pbs-post-install.sh --motd-remove   remove the login screen
@@ -447,7 +459,7 @@ It prints plain text when piped, so it works in cron:
 
 ## Preview with `--dry-run`
 
-Add `--dry-run` to the installer, `--add-drive`, `--remove-drive` or `--uninstall` and it shows what it would do, then stops. Nothing on the server is changed.
+Add `--dry-run` to the installer, `--add-drive`, `--remove-drive`, `--refresh-monitor` or `--uninstall` and it shows what it would do, then stops. Nothing on the server is changed.
 
 ```bash
 ./pbs-post-install.sh --dry-run
@@ -623,11 +635,11 @@ The datastore itself is removed in the PBS web UI (Datastore › Remove). That d
 
 **Run by the author on a real setup:** the full installation on Proxmox Backup Server 4.2 with a Synology NAS, tested and in use. **Run on real hardware (v1.10.x):** the self-update from GitHub (v1.9.1 → v1.9.2 → v1.9.3 → v1.10.0, press `i`), *Remove a drive* and *Add a drive* on a Synology. **`--uninstall` and `--dry-run` (v1.11.0 and later) were tested against simulated tools only** (dry-run, cancel, a full run); please try `--uninstall --dry-run` first on your own server. The rollback after a failed update, a file with the wrong version or a syntax error (refused), no network, auto-install and `--rollback` were tested against a simulated GitHub only. *Remove a drive* was also run against simulated tools for the edge cases: a running task (refused), PBS refusing the datastore removal, a busy drive, and two drives on one target.
 
-**Not yet verified on real hardware:** what happens through a full DSM update/reboot with a backup running, the automatic repair after a long outage, and XFS on very large LUNs. **Please test restores before you rely on any backup setup**, and open an issue if something behaves differently on your system.
+**`--refresh-monitor` (v1.13.0)** was tested against simulated tools only, with real v1.12.6 monitor scripts: the dry run, cancel, a full run (old copy kept, new script swapped in, alert settings untouched), a second run (nothing to do), and refusal of a script with a tampered line. Run `--refresh-monitor --dry-run` first on your own server. **Not yet verified on real hardware:** what happens through a full DSM update/reboot with a backup running, the automatic repair after a long outage, and XFS on very large LUNs. **Please test restores before you rely on any backup setup**, and open an issue if something behaves differently on your system.
 
 **Independent lab test by someone else:** MrPlanB tested the script in the video ["Proxmox Backup Server Synology NAS over iSCSI (Lab Test): I Pulled the NAS Mid-Backup"](https://www.youtube.com/watch?v=UnG7vLLRobQ) (v1.12.5, then the self-update to v1.12.6) on Proxmox Backup Server 4.2.14 on Debian 13, with a Linux iSCSI target standing in for the Synology. He tried a wrong CHAP password, a NAS reboot during a backup, and the NAS switched off for 4 and for 12 minutes, plus the self-update and its rollback. Real Synology and DSM were not part of his test, and he points out what he would fix first. Two of his findings were fixed in v1.12.7: the installer now installs cron itself, and the monitor log no longer reports a mount or reconnect that did not happen.
 
-`shellcheck` (0.10.0) is clean on v1.12.5 for the installer and the generated login screen (`pbs-motd`), checked by the author on a real server. From v1.12.6 the generated monitor script is clean too. The monitor script of a drive set up with an older version keeps its old text (two harmless SC2034 notes about unused variables) until you set that drive up again. To fix it right away: `sed -i -e 's/local now last i$/local now last/' -e 's/^    for i in \$(seq 1 "\$WRITE_TEST_SECS"); do/    for _ in $(seq 1 "$WRITE_TEST_SECS"); do/' /usr/local/bin/check-iscsi-session-*.sh`
+`shellcheck` (0.10.0) is clean on v1.12.5 for the installer and the generated login screen (`pbs-motd`), checked by the author on a real server. From v1.12.6 the generated monitor script is clean too. The monitor script of a drive set up with an older version keeps its old text (two harmless SC2034 notes about unused variables) until you update it. To fix it right away: `pbs-post-install.sh --refresh-monitor` (see [Updating the installer](#updating-the-installer)).
 
 ---
 
