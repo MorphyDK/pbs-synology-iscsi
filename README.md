@@ -8,7 +8,7 @@
 
 *Plain shell menus · CHAP · ext4 or XFS · keeps your data · repairs itself · live login dashboard · one-key self-update*
 
-![version](https://img.shields.io/badge/version-1.13.0-2f81f7?style=for-the-badge)
+![version](https://img.shields.io/badge/version-1.14.0-2f81f7?style=for-the-badge)
 ![debian](https://img.shields.io/badge/Debian-13%20trixie-d70a53?style=for-the-badge&logo=debian&logoColor=white)
 ![pbs](https://img.shields.io/badge/Proxmox%20Backup%20Server-4.x-e57000?style=for-the-badge)
 ![bash](https://img.shields.io/badge/Bash-5.x-4eaa25?style=for-the-badge&logo=gnubash&logoColor=white)
@@ -19,7 +19,7 @@
 
 <sub>Demo with simulated data (example IP and drive names), not a real server.</sub>
 
-[Why](#why-this-exists) · [Features](#features) · [Quick start](#quick-start) · [Synology guide](#step-1--prepare-the-synology) · [The installer](#what-the-installer-does) · [Login screen](#the-login-screen) · [Commands](#command-reference) · [Troubleshooting](#troubleshooting) · [FAQ](#faq)
+[Why](#why-this-exists) · [Features](#features) · [Quick start](#quick-start) · [Web guide](#the-web-guide) · [Synology guide](#step-1--prepare-the-synology) · [The installer](#what-the-installer-does) · [Login screen](#the-login-screen) · [Commands](#command-reference) · [Troubleshooting](#troubleshooting) · [FAQ](#faq)
 
 </div>
 
@@ -45,6 +45,7 @@ This script walks you through the whole setup with questions first and changes s
 
 ### Setup you can follow
 
+- **Terminal or browser, your choice** (new in 1.14.0): start the script and pick *Terminal* or *Web guide*. The web guide asks the same questions in your browser, finds the Synology targets and LUNs for you, shows the plan and installs in four steps with progress. See [The web guide](#the-web-guide).
 - **Plain shell menus**: arrow keys, Enter, number keys. No whiptail or dialog boxes. Black background, colored text, progress bar, live step checklist.
 - **Synology guide** before anything is touched: how to create the LUN and target, **thin vs thick**, CHAP, initiator access, MTU.
 - **Pick from a list**: the target IQN is discovered from the Synology. You do not copy and paste IQNs.
@@ -151,7 +152,7 @@ chmod +x pbs-post-install.sh
 ./pbs-post-install.sh
 ```
 
-The questions take about two minutes. After the review screen the installer runs on its own.
+The script first asks how you want to set up: **Terminal** (the questions in this window, works everywhere, also over SSH) or **Web guide** (the same questions in your browser, see [The web guide](#the-web-guide)). The questions take about two minutes. After the review screen the installer runs on its own.
 
 **Requirements**
 
@@ -192,6 +193,29 @@ The installer shows this guide on screen too, but doing it first saves time.
 > ⚠️ **Never connect the same LUN to two servers at the same time.** ext4 and XFS are not cluster filesystems. The data **will** be corrupted.
 
 **Network tips:** use a wired link, and the same MTU on both sides (jumbo frames on both, or on neither).
+
+---
+
+## The web guide
+
+Choose *Web guide* at the start, or run `./pbs-post-install.sh --web`. The script prints a link like `https://<server-ip>:8443/<secret>/`. Open it in a browser on your own computer. The browser warns about the certificate, because it is this server's own PBS certificate; the connection is encrypted.
+
+What it does:
+
+- asks the same questions as the terminal, **finds the targets and LUNs** on your Synology for you (it logs in for a moment, read-only, and logs out again) and tells you whether the LUN is thin or thick;
+- shows the plan, and changes nothing until you press **Start the installation**;
+- installs in **four parts with a button between them**: 1 prepare the server (repository, upgrade, iSCSI tools, cron), 2 connect to the Synology (CHAP login, check that it is the same LUN you looked at), 3 prepare the disk and mount it (formatting an existing disk needs you to type `ERASE`), 4 monitor and boot order, datastore, login screen.
+
+It uses the same checks and the same steps as the terminal installer, so both follow the same rules and refuse the same unsafe things.
+
+How it protects you:
+
+- The link contains a secret code. The page only answers to that link, to its own address, and only over HTTPS. It stops after too many wrong links, after 30 minutes without use, or after three hours.
+- The **CHAP password** is typed on the page, sent over the encrypted connection straight to the installer when part 2 starts, and is never written to disk or to a log.
+- The installation **keeps running on the server** if you close the page or the terminal. Start `--web` again to follow it. If a part is interrupted (for example by a power cut), the page says so and you can run it again.
+- Every part checks the LUN again before it touches anything (size and WWN), and stops if it looks different from the one you looked at.
+
+If the server has no Python 3, the *Web guide* choice is not offered; use the terminal.
 
 ---
 
@@ -390,6 +414,7 @@ The file is downloaded over HTTPS from this repository's release tag. You trust 
 
 ```text
 ./pbs-post-install.sh                 interactive installer
+./pbs-post-install.sh --web           the browser guide (the same installation, in four steps)
 ./pbs-post-install.sh --status        health dashboard, changes nothing
 ./pbs-post-install.sh --fix-login     type the CHAP username/password again
 ./pbs-post-install.sh --add-drive     connect one more Synology LUN
@@ -631,6 +656,8 @@ The datastore itself is removed in the PBS web UI (Datastore › Remove). That d
 
 ## Tested, and not yet tested
 
+**The web guide (v1.14.0):** run by the author on a test server (not a server with backups) against a real Synology: finding targets and LUNs, the CHAP login test, parts 1 to 4 with a new 5 GB thick LUN formatted as ext4, the login dashboard and the health check afterwards, and a reboot (the disk came back by itself). It kept running when the terminal was closed with Ctrl+C. **Tested against simulated tools only:** keeping an existing filesystem or PBS datastore through the guide, XFS, the refusals (a LUN that changed, a missing `ERASE`, a part run twice) and retrying a part that failed halfway. Please try the guide on a test server first.
+
 **Developed and run against:** Proxmox Backup Server 4.2.x on Debian 13 (trixie), a Synology NAS over iSCSI with CHAP, one thin and one thick LUN (ext4), with TRIM and the login dashboard on two drives.
 
 **Run by the author on a real setup:** the full installation on Proxmox Backup Server 4.2 with a Synology NAS, tested and in use. **Run on real hardware (v1.10.x):** the self-update from GitHub (v1.9.1 → v1.9.2 → v1.9.3 → v1.10.0, press `i`), *Remove a drive* and *Add a drive* on a Synology. **`--uninstall` and `--dry-run` (v1.11.0 and later) were tested against simulated tools only** (dry-run, cancel, a full run); please try `--uninstall --dry-run` first on your own server. The rollback after a failed update, a file with the wrong version or a syntax error (refused), no network, auto-install and `--rollback` were tested against a simulated GitHub only. *Remove a drive* was also run against simulated tools for the edge cases: a running task (refused), PBS refusing the datastore removal, a busy drive, and two drives on one target.
@@ -639,12 +666,13 @@ The datastore itself is removed in the PBS web UI (Datastore › Remove). That d
 
 **Independent lab test by someone else:** MrPlanB tested the script in the video ["Proxmox Backup Server Synology NAS over iSCSI (Lab Test): I Pulled the NAS Mid-Backup"](https://www.youtube.com/watch?v=UnG7vLLRobQ) (v1.12.5, then the self-update to v1.12.6) on Proxmox Backup Server 4.2.14 on Debian 13, with a Linux iSCSI target standing in for the Synology. He tried a wrong CHAP password, a NAS reboot during a backup, and the NAS switched off for 4 and for 12 minutes, plus the self-update and its rollback. Real Synology and DSM were not part of his test, and he points out what he would fix first. Two of his findings were fixed in v1.12.7: the installer now installs cron itself, and the monitor log no longer reports a mount or reconnect that did not happen.
 
-`shellcheck` (0.10.0) is clean on v1.13.0 for the installer, the generated login screen (`pbs-motd`) and the generated monitor script, checked by the author on a real server. The generated monitor script is clean from v1.12.6. The monitor script of a drive set up with an older version keeps its old text (two harmless SC2034 notes about unused variables) until you update it. To fix it right away: `pbs-post-install.sh --refresh-monitor` (see [Updating the installer](#updating-the-installer)).
+`shellcheck` (0.10.0) is clean on v1.14.0 for the installer, the generated login screen (`pbs-motd`) and the generated monitor script, checked by the author on a real server. The generated monitor script is clean from v1.12.6. The monitor script of a drive set up with an older version keeps its old text (two harmless SC2034 notes about unused variables) until you update it. To fix it right away: `pbs-post-install.sh --refresh-monitor` (see [Updating the installer](#updating-the-installer)).
 
 ---
 
 ## Roadmap
 
+- A browser control panel for day-to-day use after the install (live overview, drives, settings) - an idea, not started
 - Backblaze B2 as a remote datastore (PBS S3 datastores, tech preview)
 - Datastore prune and garbage-collection presets
 
