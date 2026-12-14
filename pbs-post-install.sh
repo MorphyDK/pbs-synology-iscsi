@@ -7,7 +7,7 @@
 # 
 # Thanks to Derek Seaman's Tech Blog who inspired me to make this.
 #
-# Version 1.14.0  13/12-2026
+# Version 1.15.0  14/12-2026
 # Author MorphyDK
 #
 # Usage:  ./pbs-post-install.sh              interactive installer
@@ -17,12 +17,33 @@
 #         ./pbs-post-install.sh --remove-drive  take a drive away again
 #         ./pbs-post-install.sh --refresh-monitor  give existing drives the monitor script of this version
 #         ./pbs-post-install.sh --web        browser guide (the same installation in 4 steps with progress)
+#         ./pbs-post-install.sh --panel      control panel in your browser: live overview, drives menu, safe buttons
 #         ./pbs-post-install.sh --uninstall  remove everything this installer set up (backups on the Synology stay)
 #         ./pbs-post-install.sh --dry-run    with the installer, --add-drive, --remove-drive, --refresh-monitor or --uninstall: change nothing
 #         ./pbs-post-install.sh --motd       install / update only the login screen
 #         ./pbs-post-install.sh --motd-remove  remove the login screen again
 #         ./pbs-post-install.sh --motd-update  silent update of the login screen, keeps settings
 #         ./pbs-post-install.sh --help
+#
+# Changes in 1.15.0:
+#  - New: a browser control panel for day-to-day use: run it with --panel. A live overview of the
+#    server, the datastores, the services and every iSCSI drive (space, throughput, latency, monitor
+#    log), with a status pill that turns red and pulses when something needs a look. It uses the same
+#    secret link, HTTPS and time limits as the web guide and runs only fixed commands
+#  - New: buttons that always ask first: Check and repair now, TRIM now (thin LUNs), Restart PBS
+#    services, Clear the log (a copy is saved first)
+#  - New: Drives menu in the panel, like the one in pbs-menu: Drive details, Add a drive (opens the
+#    web guide in add mode), Change the CHAP login, Remove a drive (type the drive name) and Update
+#    the drive monitors. Uninstall everything stays in the shell (pbs-menu > Drives)
+#  - New: the web guide has an add mode for one more drive (no repository, upgrade, popup or login
+#    screen questions), an "Add another drive" button on its last page, and a coloured LUN list
+#    (a LUN that already is a drive on this server is marked in red, a free one in green)
+#  - Fixed: part 3 of the web guide checks the mount path BEFORE it formats anything
+#  - Fixed: Add a drive suggests the plain /mnt/synology and synology-backup first when they are free
+#  - Fixed: the web guide looks at the LUNs by itself when the chosen target is already connected,
+#    and shows the "already connected" line only once
+#  - Changed: the Drives submenu is called "Drives menu"; the start screen no longer names the guide
+#    this script was inspired by (the thanks stay in this header and in the README)
 #
 # Changes in 1.14.0:
 #  - New: a browser guide. Start the script and choose "Web guide" (or run it with --web). It prints a
@@ -258,7 +279,7 @@
 set -eE
 export LC_ALL=C.UTF-8
 
-VERSION="1.14.0"
+VERSION="1.15.0"
 LOG_FILE="/var/log/pbs-post-install.log"
 FS_LABEL="pbs-data"
 FOUR_TIB=4398046511104
@@ -473,7 +494,7 @@ render_banner() {
         "${WHITE}Post-Install${NC}  ${DIM}v${VERSION}${NC}"
         "${CYAN}Proxmox Backup Server${NC}"
         "${DIM}+ Synology iSCSI LUN${NC}"
-        "${DIM}by MorphyDK · based on Derek Seaman's guide${NC}"
+        "${DIM}by MorphyDK${NC}"
         ""
     )
     echo
@@ -4241,7 +4262,7 @@ screen_drives() {   # the Drives submenu: details, add, CHAP login, remove
         clear_body
         n=$(mon_scripts | wc -l)
         echo
-        panel_top "Drives"
+        panel_top "Drives menu"
         panel_line "${n} drive(s) set up on this server. ${DIM}Remove and Uninstall never erase data on the Synology.${NC}"
         panel_bottom
         menu_select c 0 \
@@ -4703,7 +4724,7 @@ GRID_SEL=0
 menu_grid() {
     local sel="$1" r c i w k rest rc cols_w0=0 cols_w1=0 cols_w2=0 gl gap=2 cell txt pad
     local -a keys=(1 2 3 4 5 6 7 8 9 0 s q)
-    local -a labels=("Live view" "Drives" "Storage" "Health check" "Check & repair" "Monitor log" \
+    local -a labels=("Live view" "Drives menu" "Storage" "Health check" "Check & repair" "Monitor log" \
                      "Services" "System updates" "Installer" "Help" "Settings" "Back to shell")
     local -a hints=(
         "The dashboard, refreshing every ${REFRESH_SECS} seconds"
@@ -5865,6 +5886,15 @@ run_fix_login() {
 prepare_add_drive() {
     local n=2 cand
     DO_REPO=0; DO_UPGRADE=0; DO_NAG=0; DO_MOTD=0; DO_ISCSI=1; DO_DS=1
+    # the plain /mnt/synology and 'synology-backup' first, when they are free (for example after a drive was removed)
+    cand="/mnt/synology"
+    if [[ ! -e "/usr/local/bin/check-iscsi-session-synology.sh" && ! -e "$cand" ]] \
+        && ! awk -v p="$cand" '!/^[[:space:]]*#/ && $2 == p { f = 1 } END { exit !f }' /etc/fstab \
+        && ! ds_exists "synology-backup"; then
+        MOUNT_PATH="$cand"
+        DS_NAME="synology-backup"
+        return 0
+    fi
     while true; do
         cand="/mnt/synology${n}"
         if [[ ! -e "/usr/local/bin/check-iscsi-session-synology${n}.sh" && ! -e "$cand" ]] \
@@ -6596,7 +6626,7 @@ run_refresh_monitor() {
         echo "--refresh-monitor needs root. Run:  sudo $0 --refresh-monitor" >&2
         return 2
     fi
-    if [[ $DRY_RUN -eq 0 && ( ! -t 0 || ! -t 1 ) ]]; then
+    if [[ $DRY_RUN -eq 0 && ${PANEL_YES:-0} -ne 1 && ( ! -t 0 || ! -t 1 ) ]]; then
         echo "--refresh-monitor asks a question - run it in a terminal (or add --dry-run to only look)." >&2
         return 2
     fi
@@ -6609,7 +6639,7 @@ run_refresh_monitor() {
     done
     if [[ -t 1 ]]; then printf '\033[2J\033[H'; fi
     CURRENT_TASK="Update the drive monitors"
-    render_banner
+    if [[ ${PANEL_YES:-0} -ne 1 ]]; then render_banner; fi
     echo
     if [[ ${#scripts[@]} -eq 0 ]]; then
         info "No drive set up by this installer was found - nothing to update."
@@ -6673,7 +6703,7 @@ run_refresh_monitor() {
     echo "  ${DIM}Only the monitor script is replaced (the old one is kept as a .bak-<date> copy next to it).${NC}"
     echo "  ${DIM}The datastore, mount, fstab line, cron line, iSCSI login and the Synology are not touched.${NC}"
     echo
-    if ! ask_yn "Update ${#todo_f[@]} monitor script(s) now?"; then
+    if [[ ${PANEL_YES:-0} -ne 1 ]] && ! ask_yn "Update ${#todo_f[@]} monitor script(s) now?"; then
         echo "  ${YELLOW}Cancelled - nothing was changed.${NC}"
         return 0
     fi
@@ -6969,7 +6999,8 @@ def job_status(since):
 
 
 # ---- the real installation, in parts: runs detached from this page and from the terminal -------
-RUN_DIR = "/var/lib/pbs-post-install/web"
+ADD_MODE = os.environ.get("PBS_WEB_ADD") == "1"      # --web-add: connect one more drive (started from the panel)
+RUN_DIR = "/var/lib/pbs-post-install/web-add" if ADD_MODE else "/var/lib/pbs-post-install/web"
 PARTS = (1, 2, 3, 4)                                   # parts that exist in this version
 FILTER = (r"sed -u -e 's/\r/\n/g' -e 's/\x08/\n/g' -e 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "
           r"| sed -u -E '/^(plan|step|done|log)\t/!{s/[^[:print:]]//g;/^[[:space:]]*$/d;s/^/log\t/}'")
@@ -7157,6 +7188,8 @@ class Handler(BaseHTTPRequestHandler):
                 if since < 0 or since > 10 ** 6:
                     raise ValueError("bad position")
                 return self._json(200, job_status(since))
+            if rest == "api/add_another":
+                return self._json(200, add_another())
             if rest == "api/run_overview":
                 return self._json(200, run_overview())
             if rest == "api/run_start":
@@ -7197,7 +7230,37 @@ def pick_server():
     raise SystemExit("No free port found (%s)." % last)
 
 
+def fresh_add_state():
+    """--web-add: every add-drive run starts clean (the earlier run's parts must not count)."""
+    if not ADD_MODE:
+        return
+    for part in PARTS:
+        if part_state(part) == "running":
+            return
+    for name in os.listdir(RUN_DIR) if os.path.isdir(RUN_DIR) else []:
+        if re.fullmatch(r"part[1-4]\.(log|pid|old)|answers\.json", name):
+            try:
+                os.remove(os.path.join(RUN_DIR, name))
+            except OSError:
+                pass
+
+
+def add_another():
+    """The finished guide starts over for one more drive (no repo, upgrade, popup or login screen)."""
+    global ADD_MODE, RUN_DIR
+    if any(part_state(p) == "running" for p in PARTS):
+        raise ValueError("A part is still running.")
+    if not all(part_state(p) == "ok" for p in PARTS):
+        raise ValueError("Finish all four parts first.")
+    ADD_MODE = True
+    os.environ["PBS_WEB_ADD"] = "1"
+    RUN_DIR = "/var/lib/pbs-post-install/web-add"
+    fresh_add_state()
+    return {"ok": True}
+
+
 def main():
+    fresh_add_state()
     c = {"b": "\033[1m", "c": "\033[1;36m", "g": "\033[1;32m", "y": "\033[1;33m", "d": "\033[2m", "n": "\033[0m"}
     httpd, ip, port = pick_server()
     scheme = "http"
@@ -7304,6 +7367,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--cy);width:17px;height:
 .plan li{counter-increment:s;padding:7px 0 7px 34px;position:relative;border-top:1px solid var(--line);font-size:14px}
 .plan li:first-child{border-top:0}
 .plan li:before{content:counter(s);position:absolute;left:0;top:7px;width:24px;text-align:right;color:var(--cy);font-family:ui-monospace,Menlo,Consolas,monospace}
+.lunbad{color:var(--re);font-weight:700;animation:lunpulse 1.4s ease-in-out infinite}@keyframes lunpulse{0%,100%{opacity:1}50%{opacity:.45}}
 .cR{color:var(--re);font-weight:700}.cG{color:var(--gr)}.cY{color:var(--ye)}.cB{color:var(--bl)}.cM{color:var(--ma)}.cC{color:var(--cy)}.cW{color:#fff;font-weight:600}.cD{color:var(--dim)}
 .foot{color:var(--dim);font-size:12.5px;margin-top:22px}
 details{margin:8px 0}summary{cursor:pointer;color:var(--cy)}
@@ -7461,7 +7525,7 @@ html,body{overflow:hidden}
 </div>
 <div id="scroll"><div id="main"></div>
 <div class="foot" id="foot"></div>
-<div class="foot">Proxmox Backup Server post-install with iSCSI setup by MorphyDK · MIT licence · based on Derek Seaman's guide</div></div>
+<div class="foot">Proxmox Backup Server post-install with iSCSI setup by MorphyDK · MIT licence</div></div>
 <div id="navbar"></div>
 </div>
 <script nonce="__NONCE__">
@@ -7593,11 +7657,18 @@ function synologyHtml(){
   }
   return h;
 }
+function lunNote(l){
+  if (l.in_use_name) return '<span class="lunbad">⚠ Already a drive on this server: ' + esc(l.in_use_name) + " · " + esc(l.in_use_mount) + " - do not choose this one</span>";
+  const st = String(l.state || "");
+  if (/^mounted at/.test(st)) return '<span class="cB">Already mounted on this server (' + esc(st) + ")</span>";
+  if (/^empty/.test(st)) return '<span class="cG">Free to use</span>';
+  return '<span class="cY">Contains data - look at it before you choose it</span>';
+}
 function authHtml(){
   const t = selTarget();
   let h = '<div class="card"><h3>3 · Authentication</h3>';
   if (t && t.connected === "1") {
-    h += '<p class="cG">✔ This server is already connected to that target. Its stored login is kept and nothing is changed.</p>';
+    if (PROBE.status !== "ok") h += '<p class="cG">✔ Already connected. The guide looks at the LUN for you - press the button to look again.</p>';
   } else if (t && t.stored === "chap") {
     h += '<p class="cG">✔ A CHAP login is already saved on this server for that target (user <b>' + esc(t.user || "?") + '</b>). It is used, and nothing is typed.</p>' +
       '<p class="hint">The guide does not overwrite a saved login. To type a new login, remove the old record first: <code>iscsiadm -m node -T ' + esc(A.iqn) + ' -p ' + esc(A.portal) + ' -o delete</code>, then find the targets again.</p>';
@@ -7689,7 +7760,7 @@ function lunHtml(){
     for (const l of ord) {
       const key = l.wwn || l.serial || l.num, on = PICK === key;
       h += '<label class="choice ' + (on ? "on" : "") + '"><input type="radio" name="lun" data-lun="' + esc(key) + '"' + (on ? " checked" : "") + '><span><span class="t">' + esc(l.dev) + "  " + esc(l.size_h) + "  (LUN " + esc(l.num || "?") + ")  ·  " + (l.in_use_name ? "in use" : esc(l.state)) + '</span><br><span class="h">' +
-        (l.in_use_name ? "Already a drive here: " + esc(l.in_use_name) + " · " + esc(l.in_use_mount) : "Free to use") + " · " + esc(l.model || "?") + " · ID …" + esc((l.wwn || "").slice(-8)) + "</span></span></label>";
+        lunNote(l) + " · " + esc(l.model || "?") + " · ID …" + esc((l.wwn || "").slice(-8)) + "</span></span></label>";
     }
     h += "</div>";
   }
@@ -7747,13 +7818,14 @@ function render(){
       (INFO.datastores ? '<span class="k">Datastores</span><span>' + esc(INFO.datastores) + '</span>' : "") +
       '</div></div>';
     h += '<div class="card"><h3>Choose what the installer should do</h3>' +
-      optHtml("do_repo", "Switch to the no-subscription repository", "Disables the enterprise repo (needs a paid subscription) and enables the free repo") +
-      optHtml("do_upgrade", "Upgrade all packages (apt full-upgrade)", "Recommended on a fresh install - can take a few minutes") +
+      (INFO.add === "1" ? "" : optHtml("do_repo", "Switch to the no-subscription repository", "Disables the enterprise repo (needs a paid subscription) and enables the free repo") +
+      optHtml("do_upgrade", "Upgrade all packages (apt full-upgrade)", "Recommended on a fresh install - can take a few minutes")) +
       optHtml("do_iscsi", "Connect a Synology iSCSI LUN", "Installs open-iscsi, connects, inspects and mounts the LUN") +
       optHtml("do_ds", "Create a PBS datastore", "Registers the storage in PBS so backups can be stored there") +
-      optHtml("do_nag", "Remove the subscription popup", "Optional, off by default: hides the &quot;No valid subscription&quot; message - please consider a subscription") +
-      optHtml("do_motd", "Login screen (MOTD dashboard + menu)", "Shown in the terminal when you log in with SSH or the console: live status plus a menu. It does not change the PBS web interface") +
+      (INFO.add === "1" ? "" : optHtml("do_nag", "Remove the subscription popup", "Optional, off by default: hides the &quot;No valid subscription&quot; message - please consider a subscription") +
+      optHtml("do_motd", "Login screen (MOTD dashboard + menu)", "Shown in the terminal when you log in with SSH or the console: live status plus a menu. It does not change the PBS web interface")) +
       '</div><div id="e_start"></div>';
+    if (INFO.add === "1") h = '<h2>Add another drive</h2><div class="card bad"><h3>Before you start</h3><p>This connects <b>one more</b> Synology LUN to this server. Choose the LUN with care: if you pick a LUN that already holds data and then choose to format it, that data is erased. Formatting needs you to type <code>ERASE</code>, and the guide checks the size and identity of the LUN first. You can also keep a filesystem that is already there.</p></div>' + h.replace("<h2>Welcome</h2>", "");
   } else if (st === "synology") {
     h += synologyHtml();
   } else if (st === "lun") {
@@ -7947,7 +8019,7 @@ function installHtml(){
   if (cp <= 4) {
     const pi = PART_INFO[cp], st = RUNS[cp];
     if (!pi.built) {
-      h += '<div class="card"><h3>Part ' + cp + " is not available in this version</h3><p>" + (cp === 3 ? "Parts 1 and 2 are finished and the Synology LUN is connected." : "The earlier parts are finished.") + " It follows in the next test build. You can close the guide now - nothing else will happen.</p></div>";
+      h += '<div class="card"><h3>Part ' + cp + " is not available in this version</h3><p>" + (cp === 3 ? "Parts 1 and 2 are finished and the Synology LUN is connected." : "The earlier parts are finished.") + " You can close the guide now - nothing else will happen.</p></div>";
     } else if (st === "idle" || st === "fail" || st === "interrupted") {
       h += '<div class="card"><h3>' + (st === "idle" ? "Start part " + cp : "Run part " + cp + " again") + "</h3>" +
         '<div class="opt"><input type="checkbox" id="runack"' + (RUN_ACK ? " checked" : "") + '><label for="runack"><span class="t">I understand that this changes the server</span><br><span class="h">' + (cp === 4 ? part4Text() : cp === 3 ? diskPlanText() : cp === 2 ? "Part 2 saves the CHAP login on this server and logs in to the Synology. The disk itself is not changed yet." : "Part 1 changes the repository settings and installs and upgrades packages. It cannot simply be undone.") + '</span></label></div>' +
@@ -7958,7 +8030,7 @@ function installHtml(){
       h += '<div class="card"><p class="hint">Part ' + cp + " is running on the server. You can close this page - the installation continues.</p></div>";
     }
   } else {
-    h += '<div class="card"><h3>✔ The installation is complete</h3><p>Open the Proxmox Backup web interface at <b>https://' + esc(location.hostname) + ':8007</b>' + (+A.do_ds && A.ds_name ? ". In Proxmox VE add it as storage: Datacenter › Storage › Add › Proxmox Backup Server, datastore <b>" + esc(A.ds_name) + "</b>. The fingerprint is in the log of part 4 (Show details)." : ".") + " A reboot is advised if part 1 upgraded system packages. You can close the guide now.</p></div>";
+    h += '<div class="card"><h3>✔ The installation is complete</h3><p>Open the Proxmox Backup web interface at <b>https://' + esc(location.hostname) + ':8007</b>' + (+A.do_ds && A.ds_name ? ". In Proxmox VE add it as storage: Datacenter › Storage › Add › Proxmox Backup Server, datastore <b>" + esc(A.ds_name) + "</b>. The fingerprint is in the log of part 4 (Show details)." : ".") + " A reboot is advised if part 1 upgraded system packages. You can close the guide now.</p><p><button class=\'btn\' id=\'addanother\'>Add another drive</button></p></div>";
   }
   const nx = cp > 4 ? 0 : cp + 1;
   if (cp <= 4 && RUNS[cp] === "ok" && cp < 4) { /* the next part is shown above as the current one */ }
@@ -8023,6 +8095,8 @@ function bind(){
       if (A.chap_mode === 2 && t && t.user) A.chap_user = t.user;
     }
     render();
+    const t2 = MANUAL_IQN ? null : selTarget();
+    if (t2 && t2.connected === "1") runProbe();      // already connected: look at the LUN at once (read-only, the session is kept)
   }));
   document.querySelectorAll("[data-lun]").forEach((el) => el.addEventListener("change", () => pickLun(el.dataset.lun)));
   const dso = $("#dspopen"); if (dso) dso.onclick = () => { DSP_OPEN = true; render(); };
@@ -8032,6 +8106,7 @@ function bind(){
   const re = $("#runerase"); if (re) re.addEventListener("input", () => { ERASE_TXT = re.value; const b2 = $("#runstart"); if (b2) b2.disabled = !okStart(); });
   const ra = $("#runack"); if (ra) ra.onchange = () => { RUN_ACK = ra.checked; const b2 = $("#runstart"); if (b2) b2.disabled = !okStart(); };
   const rp = $("#runpw"); if (rp) rp.addEventListener("input", () => { PW = rp.value; const b2 = $("#runstart"); if (b2) b2.disabled = !okStart(); });
+  const aa = $("#addanother"); if (aa) aa.onclick = async () => { aa.disabled = true; try { await call("add_another", {}); location.reload(); } catch (e) { aa.disabled = false; aa.textContent = "Could not start: " + e.message; } };
   const rs = $("#runstart"); if (rs) rs.onclick = () => { if (okStart()) { RUN_ACK = false; followPart(curPart(), true); } };
   const n = $("#next"), b = $("#back"), q = $("#quit"), f = $("#find"), t = $("#test"), m = $("#manual"), au = $("#auto");
   if (n) n.onclick = next;
@@ -8064,6 +8139,8 @@ async function findTargets(auto){
     if (r.ok && DISC.targets.length === 1) { MANUAL_IQN = false; A.iqn = DISC.targets[0].iqn; const t = selTarget(); A.chap_mode = (t.connected === "1" || t.stored === "chap") ? 2 : (t.stored === "none") ? 0 : 1; if (A.chap_mode === 2 && t.user) A.chap_user = t.user; }
   } catch (e) { DISC = {status:"fail", targets:[], fail:{title:"Could not ask the installer", detail:e.message}, tools_missing:false}; }
   render();
+  const t3 = A.iqn ? selTarget() : null;
+  if (t3 && t3.connected === "1") runProbe();
 }
 function probeAnswers(){ const a = Object.assign({}, A); if (+A.chap_mode === 1 && PW) a.chap_pass = PW; if (PICK) { const l = PROBE.luns.find((x) => (x.wwn || x.serial || x.num) === PICK); if (l) { a.lun_wwn = l.wwn || ""; a.lun_serial = l.serial || ""; a.lun_num = l.num || ""; } } return a; }
 async function runProbe(){
@@ -8140,6 +8217,7 @@ async function quitGuide(){
   try { INFO = await call("info", {}); } catch (e) { $("#main").innerHTML = '<div class="card err">✘ ' + esc(e.message) + "</div>"; return; }
   let ov = null;
   try { ov = await call("run_overview", {}); } catch (e) {}
+  if (INFO.add === "1") { A.do_repo = 0; A.do_upgrade = 0; A.do_nag = 0; A.do_motd = 0; }
   A.mount_path = INFO.mount_default || "/mnt/synology";
   A.ds_name = INFO.ds_default || "synology-backup";
   if (["prompt","dashboard","live"].includes(INFO.motd_mode)) A.motd_mode = INFO.motd_mode;
@@ -8160,6 +8238,1077 @@ async function quitGuide(){
 if __name__ == "__main__":
     main()
 WEB_GUIDE_PY_EOF
+}
+
+# The control panel's Python server (read-only live overview, phase 1)
+web_panel_py() {
+    cat <<'WEB_PANEL_PY_EOF'
+# PBS Post-Install control panel - a read-only live overview in the browser (standard library only).
+# Started by:  pbs-post-install.sh --panel
+# Phase 1 looks. Phase 2 adds a few safe buttons (check and repair, restart PBS, TRIM). Every button asks first,
+# runs one fixed command (never anything typed in the page) and shows the result.
+import glob
+import hmac
+import html
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SCRIPT, IP, VERSION, PORT0 = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+CERT, KEY = "/etc/proxmox-backup/proxy.pem", "/etc/proxmox-backup/proxy.key"
+IDLE_SECONDS = 30 * 60        # closes itself after 30 minutes without a visible page
+MAX_SECONDS = 3 * 60 * 60     # ... and after 3 hours at the latest
+TOKEN = secrets.token_urlsafe(24)
+START = time.time()
+STATE = {"last": time.time(), "bad": 0, "secure": False}
+MON_LOG = "/var/log/iscsi-monitor.log"
+SERVICES = ["proxmox-backup", "proxmox-backup-proxy", "iscsid", "cron", "fstrim.timer"]
+PROBLEM_RE = re.compile(r"Failed|failed|Repairing|read-only|no answer|state is|REJECTED")
+
+
+def sh(*args, timeout=6):
+    """Run one fixed command (never through a shell). Returns (rc, stdout)."""
+    try:
+        r = subprocess.run(list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=timeout, text=True, errors="replace")
+        return r.returncode, r.stdout
+    except (OSError, subprocess.SubprocessError):
+        return 127, ""
+
+
+def read(path, default=""):
+    try:
+        with open(path, errors="replace") as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def assign(text, name):
+    m = re.search(r"^%s=(.*)$" % re.escape(name), text, re.M)
+    if not m:
+        return ""
+    try:
+        parts = shlex.split(m.group(1))
+        return parts[0] if parts else ""
+    except ValueError:
+        return m.group(1).strip("'\"")
+
+
+def host_info():
+    up = float(read("/proc/uptime", "0 0").split()[0] or 0)
+    load = read("/proc/loadavg", "0 0 0").split()[:3]
+    mem = {}
+    for line in read("/proc/meminfo").splitlines():
+        k, _, v = line.partition(":")
+        mem[k] = int(v.split()[0]) * 1024 if v.split() else 0
+    total, avail = mem.get("MemTotal", 0), mem.get("MemAvailable", 0)
+    try:
+        du = shutil.disk_usage("/")
+        sysdisk = {"total": du.total, "used": du.used}
+    except OSError:
+        sysdisk = {"total": 0, "used": 0}
+    os_name = ""
+    for line in read("/etc/os-release").splitlines():
+        if line.startswith("PRETTY_NAME="):
+            os_name = line.split("=", 1)[1].strip('"')
+    _, pbs = sh("dpkg-query", "-W", "-f=${Version}", "proxmox-backup-server")
+    return {"hostname": socket.gethostname(), "ip": IP, "uptime": up, "load": load, "cores": os.cpu_count() or 1,
+            "mem_total": total, "mem_used": max(total - avail, 0), "sysdisk": sysdisk,
+            "kernel": os.uname().release, "os": os_name, "pbs": pbs.strip(), "installer": VERSION}
+
+
+def sessions():
+    """iscsiadm -m session -P 3 -> {target: {state, disks}}"""
+    out = {}
+    rc, txt = sh("iscsiadm", "-m", "session", "-P", "3", timeout=8)
+    if rc != 0:
+        return out
+    cur = None
+    for line in txt.splitlines():
+        s = line.strip()
+        if s.startswith("Target:"):
+            cur = s.split()[1]
+            out[cur] = {"state": "", "disks": []}
+        elif cur and s.startswith("iSCSI Session State:"):
+            out[cur]["state"] = s.split(":", 1)[1].strip()
+        elif cur and s.startswith("Attached scsi disk"):
+            m = re.match(r"Attached scsi disk (\S+)", s)
+            if m:
+                out[cur]["disks"].append(m.group(1))
+    return out
+
+
+PREV = {}
+RATES = {}
+IO_LOCK = threading.Lock()
+
+
+def io_rates(disk):
+    """Throughput and average latency from /sys/block/<disk>/stat, since the last time we looked."""
+    f = read("/sys/block/%s/stat" % disk).split()
+    if len(f) < 8:
+        return None
+    rd_io, rd_sec, rd_ms, wr_io, wr_sec, wr_ms = int(f[0]), int(f[2]), int(f[3]), int(f[4]), int(f[6]), int(f[7])
+    now = time.time()
+    with IO_LOCK:
+        p = PREV.get(disk)
+        if p and now - p[0] < 1.0:
+            return RATES.get(disk)
+        PREV[disk] = (now, rd_io, rd_sec, rd_ms, wr_io, wr_sec, wr_ms)
+        if not p:
+            return None
+        dt = max(now - p[0], 0.001)
+        dr_io, dw_io = rd_io - p[1], wr_io - p[4]
+        r = {"read": max(rd_sec - p[2], 0) * 512 / dt, "write": max(wr_sec - p[5], 0) * 512 / dt,
+             "rlat": (rd_ms - p[3]) / dr_io if dr_io > 0 else 0.0,
+             "wlat": (wr_ms - p[6]) / dw_io if dw_io > 0 else 0.0}
+        RATES[disk] = r
+        return r
+
+
+def lun_type(disk):
+    """Same rule as lun_provisioning() in the script: thick | thin | thin-off | unknown."""
+    vpd = b""
+    try:
+        with open("/sys/block/%s/device/vpd_pgb2" % disk, "rb") as f:
+            vpd = f.read(8)
+    except OSError:
+        pass
+    kind = (vpd[6] & 7) if len(vpd) > 6 else 0     # 1 = thick (resource provisioned), 2 = thin
+    mode = ""
+    for p in glob.glob("/sys/block/%s/device/scsi_disk/*/provisioning_mode" % disk):
+        mode = read(p).strip()
+        break
+    if kind == 1:
+        return "thick"
+    if mode == "unmap":
+        return "thin"
+    if kind == 2:
+        return "thin-off"
+    return "thick" if mode else "unknown"
+
+
+def cron_has(script):
+    rc, txt = sh("crontab", "-l")
+    return rc == 0 and script in txt
+
+
+LAST_TYPE = {}
+
+
+def drives():
+    sess = sessions()
+    out = []
+    cutoff = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 86400))
+    log_lines = read(MON_LOG).splitlines()
+    recent = [l for l in log_lines if l[:19] >= cutoff]
+    for script in sorted(glob.glob("/usr/local/bin/check-iscsi-session-*.sh")):
+        txt = read(script)
+        target, portal, mnt = assign(txt, "TARGET"), assign(txt, "PORTAL"), assign(txt, "MOUNT_PATH")
+        state_file = assign(txt, "STATE_FILE")
+        name = os.path.basename(script)[len("check-iscsi-session-"):-3]
+        d = {"name": name, "target": target, "portal": portal, "mount": mnt, "session": "", "mounted": False,
+             "device": "", "fstype": "", "rw": None, "total": 0, "used": 0, "type": "unknown",
+             "io": None, "cron": cron_has(script), "last_check": None}
+        s = sess.get(target)
+        d["session"] = s["state"] if s else "NO SESSION"
+        rc, fm = sh("findmnt", "-nro", "SOURCE,FSTYPE,OPTIONS", "-M", mnt)
+        if rc == 0 and fm.strip():
+            src, fst, opts = (fm.split() + ["", "", ""])[:3]
+            d.update(mounted=True, device=src, fstype=fst, rw="rw" in opts.split(","))
+            try:
+                du = shutil.disk_usage(mnt)
+                d["total"], d["used"] = du.total, du.used
+            except OSError:
+                pass
+            rc2, pk = sh("lsblk", "-no", "PKNAME", src)
+            disk = (pk.split() or [os.path.basename(src)])[0] if rc2 == 0 else os.path.basename(src)
+            d["type"] = lun_type(disk)
+            LAST_TYPE[name] = d["type"]
+            d["io"] = io_rates(disk)
+        elif name in LAST_TYPE:
+            d["type"] = LAST_TYPE[name]
+        if state_file and os.path.exists(state_file):
+            d["last_check"] = max(time.time() - os.stat(state_file).st_mtime, 0)
+        out.append(d)
+    return out, len(recent), sum(1 for l in recent if PROBLEM_RE.search(l)), log_lines[-14:]
+
+
+def datastores(drv=()):
+    rc, txt = sh("proxmox-backup-manager", "datastore", "list", "--output-format", "json", timeout=10)
+    res = []
+    if rc != 0:
+        return res
+    try:
+        for ds in json.loads(txt):
+            path = ds.get("path", "")
+            e = {"name": ds.get("name", "?"), "path": path, "total": 0, "used": 0, "missing": False}
+            if any(not d["mounted"] and d["mount"] and (path == d["mount"] or path.startswith(d["mount"].rstrip("/") + "/")) for d in drv):
+                e["missing"] = True            # the drive is gone: do not show the system disk's numbers instead
+                res.append(e)
+                continue
+            try:
+                du = shutil.disk_usage(path)
+                e["total"], e["used"] = du.total, du.used
+            except OSError:
+                pass
+            res.append(e)
+    except (ValueError, AttributeError):
+        pass
+    return res
+
+
+def services():
+    return [{"name": n, "active": sh("systemctl", "is-active", n)[1].strip() == "active"} for n in SERVICES]
+
+
+ADD = {"proc": None, "url": "", "file": ""}
+ADD_LOCK = threading.Lock()
+
+
+def add_guide():
+    """Start the add-drive guide (the web guide in add mode) and return its link. One at a time."""
+    with ADD_LOCK:
+        pr = ADD["proc"]
+        if pr is not None and pr.poll() is None and ADD["url"]:
+            return ADD["url"]
+        fd, path = tempfile.mkstemp(prefix="pbs-panel-add-", suffix=".log", dir="/run")
+        os.chmod(path, 0o600)
+        out = os.fdopen(fd, "w")
+        ADD["proc"] = subprocess.Popen(["bash", SCRIPT, "--web-add"], stdin=subprocess.DEVNULL, stdout=out,
+                                       stderr=subprocess.STDOUT, start_new_session=True)
+        out.close()
+        url = ""
+        for _ in range(40):
+            time.sleep(0.25)
+            m = re.search(r"https?://\S+", re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", read(path)))
+            if m:
+                url = m.group(0)
+                break
+            if ADD["proc"].poll() is not None:
+                break
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        ADD["url"] = url
+        if not url:
+            raise ValueError("The add-drive guide did not start. Run it in a terminal instead: bash %s --web-add" % SCRIPT)
+        return url
+
+
+JOB = {"id": 0, "label": "", "running": False, "rc": None, "out": "", "started": 0.0, "ended": 0.0}
+JOB_LOCK = threading.Lock()
+
+
+def drive_by_name(name):
+    for d in drives()[0]:
+        if d["name"] == name:
+            return d
+    return None
+
+
+def clear_log_job():
+    """Saves a copy of the monitor log next to it, then empties it. Nothing else is touched."""
+    if not os.path.isfile(MON_LOG):
+        return 0, "The log is already empty."
+    dest = "%s.cleared-%s" % (MON_LOG, time.strftime("%Y%m%d-%H%M%S"))
+    try:
+        shutil.copy2(MON_LOG, dest)
+        os.chmod(dest, 0o600)
+        with open(MON_LOG, "w"):
+            pass
+    except OSError as e:
+        return 1, "Could not clear the log: %s" % e
+    return 0, "A copy was saved as %s. The log is now empty." % dest
+
+
+def plan_action(action, drive, confirm_name=""):
+    """Returns (label, [argv...]) for a known action, or raises ValueError with a plain reason."""
+    if action == "clear_log":
+        return "Clear the monitor log", [clear_log_job]
+    if action == "restart_pbs":
+        return "Restart the PBS services", [["systemctl", "restart", "proxmox-backup", "proxmox-backup-proxy"]]
+    if action == "refresh_monitors":
+        return "Update the drive monitors", [["bash", SCRIPT, "--web-refresh-monitor"]]
+    d = drive_by_name(drive)
+    if d is None:
+        raise ValueError("Unknown drive.")
+    script = "/usr/local/bin/check-iscsi-session-%s.sh" % d["name"]
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", d["name"]) or not os.path.isfile(script):
+        raise ValueError("The monitor script for this drive was not found.")
+    if action == "remove":
+        if confirm_name != d["name"]:
+            raise ValueError("The drive name was not typed correctly.")
+        return "Remove drive %s from this server" % d["name"], [["bash", SCRIPT, "--web-remove-drive", d["name"]]]
+    if action == "chap":
+        return "Change the CHAP login for %s" % d["name"], [["bash", SCRIPT, "--web-fix-login", d["name"]]]
+    if action == "repair":
+        return "Check and repair %s now" % d["name"], [["bash", script]]
+    if action == "trim":
+        if d["type"] not in ("thin",):
+            raise ValueError("TRIM is only for thin LUNs with space reclaim on. This drive is: %s." % d["type"])
+        if not d["mounted"] or not d["rw"]:
+            raise ValueError("The drive is not mounted read-write.")
+        return "TRIM %s" % d["mount"], [["fstrim", "-v", d["mount"]]]
+    raise ValueError("Unknown action.")
+
+
+def run_job(label, cmds, stdin_text=None, hide=()):
+    out, rc = [], 0
+    for argv in cmds:
+        if callable(argv):
+            rc, text = argv()
+            out.append(text)
+            if rc != 0:
+                break
+            continue
+        try:
+            kw = {"input": stdin_text} if stdin_text is not None else {"stdin": subprocess.DEVNULL}
+            r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               timeout=900, text=True, errors="replace", **kw)
+            text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", r.stdout).strip()
+            for secret in hide:                      # a secret must never reach the page, even by accident
+                if secret:
+                    text = text.replace(secret, "***")
+            out.append(text)
+            rc = r.returncode
+        except subprocess.TimeoutExpired:
+            out.append("Timed out after 15 minutes.")
+            rc = 124
+        except OSError as e:
+            out.append("Could not run: %s" % e)
+            rc = 127
+        if rc != 0:
+            break
+    with JOB_LOCK:
+        JOB.update(running=False, rc=rc, out="\n".join(x for x in out if x)[-4000:], ended=time.time())
+    with CACHE_LOCK:
+        CACHE["t"] = 0.0
+
+
+def check_login(user, password):
+    for what, s, mx in (("username", user, 64), ("password", password, 128)):
+        if not s:
+            raise ValueError("The CHAP %s is empty." % what)
+        if len(s) > mx:
+            raise ValueError("The CHAP %s is too long." % what)
+        if any(ord(ch) < 33 or ord(ch) > 126 for ch in s):
+            raise ValueError("The CHAP %s may only contain letters, digits and symbols - no spaces." % what)
+
+
+def start_action(action, drive, confirm_name="", user="", password=""):
+    label, cmds = plan_action(action, drive, confirm_name)
+    stdin_text, hide = None, ()
+    if action == "chap":
+        check_login(user, password)
+        stdin_text = user + "\n" + password + "\n"     # to the runner on stdin only
+        hide = (password,) if len(password) >= 4 else ()
+    with JOB_LOCK:
+        if JOB["running"]:
+            raise ValueError("Another action is still running.")
+        JOB.update(id=JOB["id"] + 1, label=label, running=True, rc=None, out="", started=time.time(), ended=0.0)
+    threading.Thread(target=run_job, args=(label, cmds, stdin_text, hide), daemon=True).start()
+    return label
+
+
+CACHE = {"t": 0.0, "data": None}
+CACHE_LOCK = threading.Lock()
+
+
+def collect():
+    with CACHE_LOCK:
+        if CACHE["data"] and time.time() - CACHE["t"] < 1.0:
+            return CACHE["data"]
+        dr, events_n, problems_n, tail = drives()
+        data = {"time": time.time(), "host": host_info(), "drives": dr, "datastores": datastores(dr),
+                "services": services(), "events": problems_n, "log_tail": tail}
+        bad, warn = [], []
+        for d in dr:
+            if d["session"] != "LOGGED_IN":
+                bad.append("%s: iSCSI session is %s" % (d["name"], d["session"] or "missing"))
+            if not d["mounted"]:
+                bad.append("%s: not mounted" % d["name"])
+            elif d["rw"] is False:
+                bad.append("%s: mounted read-only" % d["name"])
+            if not d["cron"]:
+                bad.append("%s: the monitor's cron job is missing" % d["name"])
+            if d["total"] and d["used"] / d["total"] >= 0.85:
+                warn.append("%s: %d%% full" % (d["name"], round(100 * d["used"] / d["total"])))
+        thin = any(d["type"] == "thin" for d in dr)
+        for sv in data["services"]:
+            sv["needed"] = sv["name"] != "fstrim.timer" or thin      # weekly TRIM only matters on a thin LUN
+            if sv["name"] in ("proxmox-backup", "proxmox-backup-proxy") and not sv["active"]:
+                bad.append("%s is not running" % sv["name"])
+            if sv["name"] == "fstrim.timer" and thin and not sv["active"]:
+                warn.append("the weekly TRIM timer is off - deleted backups will not be given back to the Synology")
+        if problems_n:
+            warn.append("%d problem event(s) in the monitor log, last 24 hours" % problems_n)
+        data["health"] = {"level": "bad" if bad else ("warn" if warn else "good"), "bad": bad, "warn": warn}
+        CACHE["t"], CACHE["data"] = time.time(), data
+        return data
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "pbs-panel"
+    sys_version = ""
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json", extra=None):
+        data = body if isinstance(body, bytes) else body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _not_found(self):
+        STATE["bad"] += 1
+        self._send(404, "not found", "text/plain")
+        if STATE["bad"] >= 25:
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+    def _route(self, method):
+        host = (self.headers.get("Host") or "").split(":")[0].strip("[]")
+        if host not in (IP, "127.0.0.1", "localhost", ""):
+            return self._not_found()
+        parts = self.path.split("?", 1)[0].split("/")
+        if len(parts) < 2 or not hmac.compare_digest(parts[1].encode(), TOKEN.encode()):
+            return self._not_found()
+        rest = "/".join(parts[2:])
+        if method == "GET":
+            if rest == "":
+                STATE["last"] = time.time()
+                nonce = secrets.token_urlsafe(12)
+                csp = ("default-src 'none'; style-src 'nonce-%s'; script-src 'nonce-%s'; "
+                       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" % (nonce, nonce))
+                page = PAGE.replace("__NONCE__", nonce).replace("__VERSION__", html.escape(VERSION))
+                return self._send(200, page, "text/html; charset=utf-8", {"Content-Security-Policy": csp})
+            return self._not_found()
+        if self.headers.get("X-PBS-Panel") != "1":       # keeps other websites from sending requests here
+            return self._send(400, json.dumps({"error": "bad request"}))
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 1024:
+                return self._send(413, json.dumps({"error": "too large"}))
+            body = json.loads(self.rfile.read(n) or b"{}")
+            if rest == "api/status":
+                if body.get("visible"):                   # only a page that is on screen keeps the panel open
+                    STATE["last"] = time.time()
+                data = dict(collect())
+                with JOB_LOCK:
+                    data["job"] = dict(JOB)
+                pr = ADD["proc"]
+                data["add"] = {"running": bool(pr is not None and pr.poll() is None)}
+                return self._send(200, json.dumps(data))
+            if rest == "api/add_guide":
+                if body.get("confirm") is not True:
+                    return self._send(400, json.dumps({"error": "Not confirmed."}))
+                try:
+                    return self._send(200, json.dumps({"url": add_guide()}))
+                except ValueError as e:
+                    return self._send(409, json.dumps({"error": str(e)}))
+            if rest == "api/action":
+                if body.get("confirm") is not True:
+                    return self._send(400, json.dumps({"error": "Not confirmed."}))
+                if str(body.get("action", "")) == "chap" and not STATE.get("secure") and self.client_address[0] != "127.0.0.1":
+                    return self._send(409, json.dumps({"error": "A password is only accepted over HTTPS. This page is plain HTTP."}))
+                try:
+                    label = start_action(str(body.get("action", ""))[:20], str(body.get("drive", ""))[:60], str(body.get("name", ""))[:60],
+                                         str(body.get("user", ""))[:200], str(body.get("password", ""))[:200])
+                except ValueError as e:
+                    return self._send(409, json.dumps({"error": str(e)}))
+                STATE["last"] = time.time()
+                return self._send(200, json.dumps({"ok": True, "label": label}))
+            if rest == "api/quit":
+                self._send(200, json.dumps({"ok": True}))
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return
+        except (ValueError, json.JSONDecodeError) as e:
+            return self._send(400, json.dumps({"error": str(e)}))
+        return self._not_found()
+
+    def do_GET(self):
+        self._route("GET")
+
+    def do_POST(self):
+        self._route("POST")
+
+
+def main():
+    c = {"b": "\033[1m", "c": "\033[1;36m", "y": "\033[1;33m", "d": "\033[2m", "g": "\033[1;32m", "n": "\033[0m"}
+    ip, httpd, port = IP or "127.0.0.1", None, 0
+    for port in [PORT0] + list(range(PORT0 + 1, PORT0 + 20)):
+        try:
+            httpd = ThreadingHTTPServer((ip, port), Handler)
+            break
+        except OSError:
+            continue
+    if httpd is None:
+        raise SystemExit("No free port found.")
+    scheme = "http"
+    if os.path.isfile(CERT) and os.path.isfile(KEY):
+        try:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            ctx.load_cert_chain(CERT, KEY)
+            httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+            scheme, STATE["secure"] = "https", True
+        except (ssl.SSLError, OSError):
+            pass
+    print()
+    print("  %sPBS Post-Install%s  control panel  %sv%s%s" % (c["b"], c["n"], c["d"], VERSION, c["n"]))
+    print("  %sA live overview of this server and its iSCSI drives, with a few safe buttons that always ask first.%s" % (c["y"], c["n"]))
+    print()
+    print("  Open this link in your browser. It only works with the secret code in it:")
+    print()
+    print("      %s%s://%s:%d/%s/%s" % (c["c"], scheme, ip, port, TOKEN, c["n"]))
+    print()
+    if scheme == "https":
+        print("  %sYour browser will warn about the certificate - it is this server's own PBS certificate.%s" % (c["d"], c["n"]))
+    else:
+        print("  %sNo HTTPS certificate was found, so this page is plain HTTP on your local network.%s" % (c["y"], c["n"]))
+    if ip == "127.0.0.1":
+        print("  %sThis server's IP address was not found; the page only listens on this machine itself.%s" % (c["y"], c["n"]))
+    print("  %sIt closes after 30 minutes without a visible page, or after 3 hours. Ctrl+C closes it now.%s" % (c["d"], c["n"]))
+    print()
+
+    def watchdog():
+        while True:
+            time.sleep(5)
+            now = time.time()
+            if now - STATE["last"] > IDLE_SECONDS or now - START > MAX_SECONDS:
+                print("\n  Closing the panel (not used for a while).")
+                httpd.shutdown()
+                return
+    threading.Thread(target=watchdog, daemon=True).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    httpd.server_close()
+    print("\n  %sControl panel closed.%s\n" % (c["g"], c["n"]))
+
+
+PAGE = r'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Control panel for iSCSI LUN connections</title>
+<style nonce="__NONCE__">
+:root{--bg:#05080c;--panel:#0b1118;--panel2:#0f1822;--line:#1c2836;--fg:#d6deeb;--dim:#7a8699;--cy:#4dd0e1;--gr:#5af78e;--ye:#f3d65c;--re:#ff5c57;--bl:#57a6ff;--ma:#c792ea}
+*{box-sizing:border-box}
+html,body{margin:0;background:radial-gradient(1200px 600px at 10% -10%,#0d2230 0,transparent 60%),radial-gradient(900px 500px at 100% 0,#1c1230 0,transparent 55%),var(--bg);color:var(--fg);min-height:100%;
+font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+code,.mono,h1,h2,h3,.big{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.wrap{max-width:1180px;margin:0 auto;padding:18px 18px 50px}
+header{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:16px}
+.logo{width:46px;height:46px;border-radius:12px;background:linear-gradient(135deg,#0f2b3a,#251a45);border:1px solid var(--line);display:grid;place-items:center}
+.titles{flex:1;min-width:240px}
+.kicker{font:600 11px ui-monospace,Menlo,monospace;letter-spacing:.22em;color:var(--cy)}
+h1{margin:2px 0 0;font-size:21px;color:#fff}
+.sub{color:var(--dim);font-size:13px}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:7px 14px;border-radius:999px;border:1px solid var(--line);background:var(--panel);font:600 13px ui-monospace,Menlo,monospace}
+.pill i{width:10px;height:10px;border-radius:50%;background:var(--dim);display:inline-block}
+.pill.good{border-color:#1d5a35;color:var(--gr)} .pill.good i{background:var(--gr);box-shadow:0 0 10px var(--gr)}
+.pill.warn{border-color:#6b5600;color:var(--ye)} .pill.warn i{background:var(--ye);box-shadow:0 0 10px var(--ye)}
+.pill.bad{border-color:#7a2a28;color:var(--re)} .pill.bad i{background:var(--re);box-shadow:0 0 10px var(--re)}
+.btn{font:600 13px ui-monospace,Menlo,monospace;background:transparent;color:var(--fg);border:1px solid var(--line);padding:8px 14px;border-radius:8px;cursor:pointer}
+.btn:hover{border-color:var(--cy);color:var(--cy)}
+.notes{margin:0 0 14px;padding:0;list-style:none}
+.notes li{padding:8px 12px;border-radius:8px;margin-bottom:6px;font-size:14px}
+.notes .bad{background:#2a1010;border:1px solid #7a2a28;color:#ffb3b0}
+.notes .warn{background:#2a2200;border:1px solid #6b5600;color:#f3d65c}
+.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px}
+.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.c12{grid-column:span 12}.c8{grid-column:span 8}.c6{grid-column:span 6}.c4{grid-column:span 4}
+@media(max-width:900px){.c8,.c6,.c4{grid-column:span 12}}
+h2{font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--cy);margin:0 0 12px}
+h3{font-size:16px;margin:0;color:#fff}
+.kv{display:grid;grid-template-columns:120px 1fr;gap:5px 12px;font-size:14px}
+.kv dt{color:var(--dim)} .kv dd{margin:0;word-break:break-word}
+.bar{height:8px;border-radius:99px;background:#16212d;overflow:hidden;margin:3px 0 1px}
+.bar b{display:block;height:100%;border-radius:99px;background:var(--gr);transition:width .6s ease}
+.bar.warn b{background:var(--ye)} .bar.bad b{background:var(--re)}
+.barline{display:flex;justify-content:space-between;font-size:13px;color:var(--dim)}
+.chips{display:flex;gap:7px;flex-wrap:wrap;margin:8px 0 2px}
+.chip{font:600 12px ui-monospace,Menlo,monospace;padding:3px 10px;border-radius:99px;border:1px solid var(--line);color:var(--dim)}
+.chip.good{color:var(--gr);border-color:#1d5a35}.chip.bad{color:var(--re);border-color:#7a2a28}.chip.warn{color:var(--ye);border-color:#6b5600}.chip.info{color:var(--cy);border-color:#17505a}
+.drive{display:grid;grid-template-columns:170px 1fr;gap:18px;align-items:center}
+@media(max-width:700px){.drive{grid-template-columns:1fr}}
+.ring{position:relative;width:160px;height:160px}
+.ring svg{transform:rotate(-90deg)}
+.ring .mid{position:absolute;inset:0;display:grid;place-items:center;text-align:center}
+.big{font-size:30px;color:#fff;line-height:1}
+.small{font-size:12px;color:var(--dim)}
+.charts{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}
+@media(max-width:700px){.charts{grid-template-columns:1fr}}
+.chart{background:#070c11;border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.chart .top{display:flex;justify-content:space-between;font-size:12px;color:var(--dim);margin-bottom:2px}
+.chart svg{width:100%;height:60px;display:block}
+.legend b{font-weight:600}
+.rd{color:var(--bl)}.wr{color:var(--ma)}.la{color:var(--ye)}
+.ds{margin-bottom:12px}.ds:last-child{margin-bottom:0}
+.svc{display:flex;gap:8px;flex-wrap:wrap}
+.log{font:12px/1.55 ui-monospace,Menlo,monospace;color:#9fb0c3;white-space:pre-wrap;word-break:break-all;margin:0;max-height:260px;overflow:auto}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.btn.warnb:hover{border-color:var(--ye);color:var(--ye)}
+.btn[disabled]{opacity:.4;cursor:not-allowed}
+.ask{background:#0a1a24;border:1px solid var(--cy);border-radius:12px;padding:14px 16px;margin-bottom:14px}
+.ask p{margin:0 0 10px}
+.mrow{display:block;width:100%;text-align:left;margin:0 0 8px;white-space:normal}
+.mrow .small{display:block;margin-top:3px;font-weight:400}
+.ask select.typed{width:min(520px,100%)}
+.ask.danger{border:2px solid var(--re);background:#1a0b0b;animation:dangerline 1.4s ease-in-out infinite}
+@keyframes dangerline{0%,100%{box-shadow:0 0 0 0 rgba(255,92,87,0);border-color:#ff5c57}50%{box-shadow:0 0 22px 2px rgba(255,92,87,.55);border-color:#7a2a28}}
+.ask .warnline{color:#ff8a86;font-weight:600;border-left:3px solid var(--re);padding-left:10px}
+.ask .row{display:flex;gap:8px;flex-wrap:wrap}
+.btn.go{border-color:var(--gr);color:var(--gr)}
+.typed{background:#05080c;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:14px ui-monospace,Menlo,monospace;margin:0 0 10px;width:min(360px,100%)}
+.typed:focus{outline:none;border-color:var(--cy)}
+.job{background:#0a1118;border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:14px}
+.job.ok{border-color:#1d5a35}.job.fail{border-color:#7a2a28}.job.run{border-color:var(--cy)}
+.job pre{margin:8px 0 0;font:12px/1.5 ui-monospace,Menlo,monospace;color:#9fb0c3;white-space:pre-wrap;word-break:break-all;max-height:200px;overflow:auto}
+.foot{margin-top:18px;color:var(--dim);font-size:12px;text-align:center}
+.lost{display:none;background:#2a1010;border:1px solid #7a2a28;color:#ffb3b0;padding:8px 12px;border-radius:8px;margin-bottom:12px}
+.lost.on{display:block}
+.led{animation:blink 2.4s infinite}
+.chip.bad,.notes .bad,.pill.bad{animation:alarm 1.6s ease-in-out infinite}
+@keyframes alarm{0%,100%{opacity:1;box-shadow:0 0 0 0 rgba(255,92,87,0)}50%{opacity:.55;box-shadow:0 0 14px 1px rgba(255,92,87,.6)}}
+.job.ok.flash{animation:okflash 6s ease-out forwards}
+@keyframes okflash{0%{box-shadow:0 0 0 0 rgba(90,247,142,0);background:#0a1118}6%{box-shadow:0 0 28px 4px rgba(90,247,142,.7);background:#0f3320;color:#5af78e}30%{box-shadow:0 0 14px 2px rgba(90,247,142,.35);background:#0c2418}75%{opacity:1}100%{opacity:0;box-shadow:none}}
+.job.ok.flash .jt{color:var(--gr);font-weight:600}
+.job .x{float:right;margin-left:12px}
+#job,#note{position:sticky;top:8px;z-index:30}
+#ask:empty,#res:empty{display:none}
+#ask,#res{position:fixed;inset:0;z-index:100;display:grid;place-items:center;background:rgba(2,5,9,.78);padding:16px;overflow:auto}
+#ask>*,#res>*{width:min(720px,100%);max-height:92vh;overflow:auto;margin:0}
+#res .job pre{max-height:55vh}
+html.lock,html.lock body{overflow:hidden}
+.job a{color:var(--cy);word-break:break-all;display:block;margin:6px 0}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.35}}
+@media(prefers-reduced-motion:reduce){.led{animation:none}.bar b{transition:none}}
+</style></head><body>
+<div class="wrap">
+<header>
+ <div class="logo"><svg width="28" height="28" viewBox="0 0 28 28"><rect x="3" y="4" width="14" height="20" rx="3" fill="none" stroke="#4dd0e1" stroke-width="1.6"/><circle class="led" cx="7" cy="9" r="1.4" fill="#5af78e"/><circle class="led" cx="7" cy="14" r="1.4" fill="#5af78e"/><path d="M17 14h4" stroke="#c792ea" stroke-width="1.6"/><rect x="21" y="7" width="5" height="14" rx="1.5" fill="none" stroke="#c792ea" stroke-width="1.6"/></svg></div>
+ <div class="titles"><div class="kicker">PROXMOX BACKUP SERVER</div><h1>Control panel for iSCSI LUN connections</h1><div class="sub" id="hostline">&nbsp;</div></div>
+ <span class="pill" id="pill"><i></i><span id="pilltxt">Looking...</span></span>
+ <button class="btn" id="quit">Close the panel</button>
+</header>
+<div class="lost" id="lost">The connection to the server was lost. Trying again...</div>
+<div id="ask"></div>
+<div id="res"></div>
+<div id="job"></div>
+<div id="note"></div>
+<ul class="notes" id="notes"></ul>
+<div class="grid" id="grid"></div>
+<div class="foot">Updates every 3 seconds while this tab is visible · buttons always ask first · pbs-post-install __VERSION__ · by MorphyDK</div>
+</div>
+<script nonce="__NONCE__">
+"use strict";
+const $ = (s) => document.querySelector(s);
+const BASE = location.pathname.replace(/\/+$/, "");
+const HIST = {};            // drive name -> {r:[], w:[], l:[]}
+const MAXPTS = 100;
+let FAILS = 0, TIMER = null, ADDBASE = null, NDRIVES = 0, LASTDRIVES = [];
+
+function h(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+function svg(tag, attrs) { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; }
+function bytes(n) { const u = ["B", "KB", "MB", "GB", "TB", "PB"]; let i = 0; n = +n || 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return (n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)) + " " + u[i]; }
+function rate(n) { return bytes(n) + "/s"; }
+function dur(s) { s = Math.floor(s); const d = Math.floor(s / 86400), hh = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return (d ? d + "d " : "") + (d || hh ? hh + "h " : "") + m + "m"; }
+function ago(s) { s = Math.floor(s); return s < 90 ? s + "s ago" : Math.floor(s / 60) + " min ago"; }
+function pct(a, b) { return b > 0 ? Math.round(100 * a / b) : 0; }
+function level(p) { return p >= 92 ? "bad" : p >= 85 ? "warn" : ""; }
+function meter(label, used, total, text) {
+  const p = pct(used, total), box = h("div"), top = h("div", "barline"), bar = h("div", "bar " + level(p)), fill = h("b");
+  top.append(h("span", "", label), h("span", "", text || (bytes(used) + " of " + bytes(total) + " · " + p + "%")));
+  fill.style.width = p + "%"; bar.append(fill); box.append(top, bar); return box;
+}
+function kv(rows) { const dl = h("dl", "kv"); for (const [k, v] of rows) { dl.append(h("dt", "", k)); const dd = h("dd"); if (v instanceof Node) dd.append(v); else dd.textContent = v; dl.append(dd); } return dl; }
+function chip(text, cls) { return h("span", "chip " + (cls || ""), text); }
+function card(span, title) { const c = h("section", "card " + span); if (title) c.append(h("h2", "", title)); return c; }
+
+function ring(p, big, small, cls) {
+  const R = 64, C = 2 * Math.PI * R, box = h("div", "ring");
+  const s = svg("svg", {width: 160, height: 160, viewBox: "0 0 160 160"});
+  s.append(svg("circle", {cx: 80, cy: 80, r: R, fill: "none", stroke: "#16212d", "stroke-width": 12}));
+  const col = cls === "bad" ? "#ff5c57" : cls === "warn" ? "#f3d65c" : "#5af78e";
+  s.append(svg("circle", {cx: 80, cy: 80, r: R, fill: "none", stroke: col, "stroke-width": 12, "stroke-linecap": "round", "stroke-dasharray": (C * Math.min(p, 100) / 100) + " " + C}));
+  const mid = h("div", "mid"), inner = h("div"); inner.append(h("div", "big", big), h("div", "small", small)); mid.append(inner);
+  box.append(s, mid); return box;
+}
+
+function spark(series, colors, floor) {
+  const W = 300, H = 60, s = svg("svg", {viewBox: "0 0 " + W + " " + H, preserveAspectRatio: "none"});
+  let max = floor; series.forEach((a) => a.forEach((v) => { if (v > max) max = v; }));
+  s.append(svg("line", {x1: 0, y1: H - 0.5, x2: W, y2: H - 0.5, stroke: "#1c2836", "stroke-width": 1}));
+  series.forEach((a, i) => {
+    if (a.length < 2) return;
+    const pts = a.map((v, j) => [((j + (MAXPTS - a.length)) / (MAXPTS - 1)) * W, H - 3 - (v / max) * (H - 8)]);
+    const line = pts.map((p, j) => (j ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+    if (i === 0) s.append(svg("path", {d: line + " L" + pts[pts.length - 1][0].toFixed(1) + " " + H + " L" + pts[0][0].toFixed(1) + " " + H + " Z", fill: colors[i], opacity: 0.12}));
+    s.append(svg("path", {d: line, fill: "none", stroke: colors[i], "stroke-width": 1.6, "stroke-linejoin": "round"}));
+  });
+  return s;
+}
+
+function chart(title, rightHtml, series, colors, floor) {
+  const c = h("div", "chart"), top = h("div", "top");
+  top.append(h("span", "", title)); top.append(rightHtml);
+  c.append(top, spark(series, colors, floor)); return c;
+}
+
+function drive(d) {
+  const c = card("c12"), head = h("div"); head.style.display = "flex"; head.style.justifyContent = "space-between"; head.style.alignItems = "baseline"; head.style.flexWrap = "wrap"; head.style.gap = "8px";
+  head.append(h("h3", "", "iSCSI drive · " + d.name), h("span", "small mono", d.mount));
+  c.append(head);
+  const p = pct(d.used, d.total), lv = level(p), row = h("div", "drive");
+  row.style.marginTop = "12px";
+  row.append(ring(p, d.total ? p + "%" : "–", d.total ? bytes(d.total - d.used) + " free" : "not mounted", lv));
+  const right = h("div"), chips = h("div", "chips");
+  chips.append(chip(d.session === "LOGGED_IN" ? "session connected" : "session " + (d.session || "missing").toLowerCase(), d.session === "LOGGED_IN" ? "good" : "bad"));
+  chips.append(d.mounted ? chip((d.rw ? "read-write" : "READ-ONLY") + " · " + d.fstype, d.rw ? "good" : "bad") : chip("not mounted", "bad"));
+  chips.append(chip(d.type === "thick" ? "thick LUN" : d.type === "thin" ? "thin LUN · weekly TRIM" : d.type === "thin-off" ? "thin LUN · space reclaim off on the NAS" : "LUN type unknown", d.type === "thin-off" ? "warn" : "info"));
+  chips.append(d.cron ? chip("monitor on" + (d.last_check !== null ? " · checked " + ago(d.last_check) : ""), "good") : chip("monitor cron missing", "bad"));
+  right.append(chips);
+  right.append(kv([["Synology", d.portal], ["Target", d.target], ["Device", d.device || "–"], ["Used", d.total ? bytes(d.used) + " of " + bytes(d.total) : "–"]]));
+  row.append(right); c.append(row);
+  const H_ = HIST[d.name] || {r: [], w: [], l: []};
+  const cur = d.io, charts = h("div", "charts");
+  const legend = h("span", "legend");
+  const rr = h("b", "rd", "read " + rate(cur ? cur.read : 0)), ww = h("b", "wr", "write " + rate(cur ? cur.write : 0));
+  legend.append(rr, document.createTextNode("  "), ww);
+  charts.append(chart("Throughput · last 5 min", legend, [H_.r, H_.w], ["#57a6ff", "#c792ea"], 1048576));
+  const lat = h("span", "legend"); lat.append(h("b", "la", "read " + (cur ? cur.rlat.toFixed(0) : 0) + " ms · write " + (cur ? cur.wlat.toFixed(0) : 0) + " ms"));
+  charts.append(chart("Latency per request", lat, [H_.l], ["#f3d65c"], 10));
+  c.append(charts);
+  const acts = h("div", "acts");
+  const b1 = h("button", "btn", "Check and repair now");
+  b1.onclick = () => ask("repair", d.name, "Check and repair " + d.name, "Runs the same check as the monitor does every minute. If the session or the mount is broken it is repaired. A healthy drive is left alone.");
+  acts.append(b1);
+  const b3 = h("button", "btn warnb", "Remove drive...");
+  b3.onclick = () => askRemove(d);
+  acts.append(b3);
+  if (d.type === "thin") {
+    const b2 = h("button", "btn", "TRIM now");
+    b2.onclick = () => ask("trim", d.name, "TRIM " + d.mount, "Tells the Synology which blocks are free so it can give the space back. Safe while PBS is running, but it can make the drive slower for a while.");
+    acts.append(b2);
+  }
+  c.append(acts);
+  return c;
+}
+
+function askRemove(d) {
+  ask("remove", d.name, "Remove the drive " + d.name + " from this server", "This removes the PBS datastore from PBS (the backup files stay on the LUN), stops the monitor, unmounts " + d.mount + ", removes the fstab line and the saved iSCSI login. It never erases anything on the LUN or changes anything on the Synology. It stops if a backup or other task is running on the datastore, or if something still uses the drive. MANUAL STEP afterwards, on your Proxmox VE host (not on PBS): remove the storage entry for this datastore under Datacenter > Storage. This tool does NOT touch your Proxmox VE host.", d.name, "WARNING: after this, PBS can no longer use the backups on this drive, and the drive is disconnected from this server. The backup files stay on the Synology, but nothing here can reach them until you add the drive again. Do not continue if you are not sure.");
+}
+
+function dlg() { const box = $("#ask"); box.replaceChildren(); return box; }
+function closeBtn(label, fn) { const b = h("button", "btn", label); b.onclick = fn; return b; }
+
+function askMenu() {
+  const box = dlg(), a = h("div", "ask");
+  a.append(h("p", "", "Drives menu"));
+  a.append(h("p", "small", LASTDRIVES.length + " drive(s) set up on this server. Remove never erases anything on the Synology."));
+  const items = [
+    ["Drive details", "Target, login, session and space of every drive (read-only)", () => askDetails()],
+    ["Add a drive", "Connect another Synology LUN and create or re-attach its datastore", () => askAdd()],
+    ["Change the CHAP login", "Type the username and password again, as set on the Synology", () => askChap()],
+    ["Remove a drive", "Disconnect a LUN from this server and remove its datastore from PBS", () => askRemovePick()],
+    ["Update the drive monitors", "Give the drives the monitor script of this version (only that file changes)", () => ask("refresh_monitors", "", "Update the drive monitors", "Gives every drive the monitor script of this version. Only the monitor script is replaced (the old one is kept as a .bak copy next to it). The datastore, mount, fstab line, cron line, iSCSI login and the Synology are not touched. A drive that is already up to date is left alone.")],
+  ];
+  for (const [t1, t2, fn] of items) {
+    const b = h("button", "btn mrow"); b.append(h("b", "", t1), h("span", "small", t2)); b.onclick = fn; a.append(b);
+  }
+  a.append(h("p", "small", "Uninstall everything is not offered here on purpose. To remove all drives, the login screen and the installer, use pbs-menu in the shell: Drives > Uninstall everything. The backups on the Synology stay."));
+  const row = h("div", "row"); row.append(closeBtn("Close", () => box.replaceChildren())); a.append(row);
+  box.append(a); row.firstChild.focus();
+}
+
+function askDetails() {
+  const box = dlg(), a = h("div", "ask");
+  a.append(h("p", "", "Drive details"));
+  if (!LASTDRIVES.length) a.append(h("p", "small", "No drive is set up by this installer."));
+  LASTDRIVES.forEach((d) => {
+    a.append(h("p", "", d.name + " · " + d.mount));
+    a.append(kv([["Synology", d.portal], ["Target", d.target], ["Session", d.session === "LOGGED_IN" ? "connected" : (d.session || "missing").toLowerCase()],
+      ["Mount", d.mounted ? (d.rw ? "read-write" : "READ-ONLY") + " · " + d.fstype : "not mounted"], ["Device", d.device || "–"],
+      ["LUN type", d.type], ["Space", d.total ? bytes(d.used) + " of " + bytes(d.total) : "–"],
+      ["Monitor", d.cron ? "on" + (d.last_check !== null ? " · checked " + ago(d.last_check) : "") : "cron job missing"]]));
+  });
+  const row = h("div", "row"); row.append(closeBtn("Back", askMenu), closeBtn("Close", () => box.replaceChildren())); a.append(row);
+  box.append(a);
+}
+
+function askRemovePick() {
+  const box = dlg(), a = h("div", "ask");
+  a.append(h("p", "", "Remove which drive?"));
+  if (!LASTDRIVES.length) a.append(h("p", "small", "No drive is set up by this installer."));
+  LASTDRIVES.forEach((d) => {
+    const b = h("button", "btn mrow"); b.append(h("b", "", d.name), h("span", "small", d.mount + " · " + d.target)); b.onclick = () => askRemove(d); a.append(b);
+  });
+  const row = h("div", "row"); row.append(closeBtn("Back", askMenu)); a.append(row);
+  box.append(a);
+}
+
+function askChap() {
+  const box = dlg(), a = h("div", "ask");
+  a.append(h("p", "", "Change the CHAP login"));
+  if (!LASTDRIVES.length) {
+    a.append(h("p", "small", "No drive is set up by this installer."));
+    const r0 = h("div", "row"); r0.append(closeBtn("Back", askMenu)); a.append(r0); box.append(a); return;
+  }
+  const secure = location.protocol === "https:" || location.hostname === "127.0.0.1";
+  if (!secure) a.append(h("p", "warnline", "⚠ This page is plain HTTP, so a password is not accepted here."));
+  a.append(h("p", "small", "First change the username and password on the Synology (DSM > SAN Manager > iSCSI > Target > Edit > Authentication; the password must be 12-16 characters). Then type the same login here. It is saved in this server's iSCSI settings, like at the installation, and this panel does not show or log it. If the drive is connected right now, the new login is used at the next reconnect; if not, the panel logs in to test it."));
+  const sel = h("select", "typed");
+  LASTDRIVES.forEach((d) => { const o = h("option", "", d.name + " · " + d.target); o.value = d.name; sel.append(o); });
+  const shared = h("p", "small");
+  const upd = () => {
+    const d = LASTDRIVES.find((x) => x.name === sel.value), o = LASTDRIVES.filter((x) => d && x.target === d.target && x.name !== d.name).map((x) => x.name);
+    shared.textContent = o.length ? "The login belongs to the target, so it also changes for: " + o.join(", ") + "." : "";
+  };
+  sel.onchange = upd; upd();
+  const mk = (type, ph) => { const i = h("input", "typed"); i.type = type; i.placeholder = ph; i.autocomplete = type === "password" ? "new-password" : "off"; i.spellcheck = false; return i; };
+  const u = mk("text", "CHAP username"), p1 = mk("password", "CHAP password"), p2 = mk("password", "CHAP password again");
+  const hint = h("p", "small");
+  const row = h("div", "row"), yes = h("button", "btn go", "Save the login"), no = closeBtn("Back", askMenu);
+  yes.disabled = true;
+  const chk = () => {
+    yes.disabled = !secure || !u.value || !p1.value || p1.value !== p2.value;
+    hint.textContent = p2.value && p1.value !== p2.value ? "The two passwords are not the same."
+      : (p1.value && (p1.value.length < 12 || p1.value.length > 16) ? "The Synology expects 12-16 characters." : "");
+  };
+  u.oninput = p1.oninput = p2.oninput = chk;
+  yes.onclick = async () => {
+    yes.disabled = true;
+    const body = JSON.stringify({action: "chap", drive: sel.value, confirm: true, user: u.value, password: p1.value});
+    u.value = p1.value = p2.value = "";
+    try {
+      const r = await fetch(BASE + "/api/action", {method: "POST", headers: {"X-PBS-Panel": "1", "Content-Type": "application/json"}, body: body});
+      const j = await r.json();
+      box.replaceChildren();
+      if (!r.ok) { const e = h("div", "job fail"); e.append(h("div", "", "Not done: " + (j.error || r.status))); box.append(e); }
+      else tick();
+    } catch (e) { box.replaceChildren(); }
+  };
+  a.append(sel, shared, u, p1, p2, hint);
+  row.append(yes, no); a.append(row); box.append(a); u.focus();
+}
+
+function ask(action, drive, title, text, typeName, danger) {
+  const box = $("#ask"); box.replaceChildren();
+  const a = h("div", "ask" + (danger ? " danger" : "")); a.append(h("p", "", title + "?"));
+  if (danger) a.append(h("p", "warnline", "\u26A0 " + danger));
+  a.append(h("p", "small", text));
+  const row = h("div", "row"), yes = h("button", "btn go", "Yes, do it"), no = h("button", "btn", "Cancel");
+  no.onclick = () => box.replaceChildren();
+  let inp = null;
+  if (typeName) {
+    a.append(h("p", "small", "Type the drive name (" + typeName + ") to continue:"));
+    inp = h("input", "typed"); inp.type = "text"; inp.autocomplete = "off"; inp.spellcheck = false;
+    yes.disabled = true;
+    inp.oninput = () => { yes.disabled = inp.value !== typeName; };
+    a.append(inp);
+  }
+  yes.onclick = async () => {
+    yes.disabled = true;
+    try {
+      const r = await fetch(BASE + "/api/action", {method: "POST", headers: {"X-PBS-Panel": "1", "Content-Type": "application/json"}, body: JSON.stringify({action: action, drive: drive, confirm: true, name: inp ? inp.value : ""})});
+      const j = await r.json();
+      box.replaceChildren();
+      if (!r.ok) { const e = h("div", "job fail"); e.append(h("div", "", "Not done: " + (j.error || r.status))); box.append(e); }
+      else tick();
+    } catch (e) { box.replaceChildren(); }
+  };
+  row.append(yes, no); a.append(row); box.append(a); (typeof inp !== "undefined" && inp ? inp : no).focus();
+}
+
+const SEEN = {};     // job id -> true once it has been shown to the end
+let SHOWN = 0;
+function jobText(j) {
+  if (j.rc !== 0) return "Failed (code " + j.rc + "): " + j.label;
+  if (j.label.indexOf("Check and repair") === 0) return "\u2714 Checked " + j.label.slice(17, -4) + (j.out ? " - the monitor did this:" : " - session and mount are OK, nothing needed repair");
+  if (j.label.indexOf("Clear the monitor log") === 0) return "\u2714 Log cleared - a copy was saved";
+  if (j.label.indexOf("Remove drive") === 0) return "\u2714 Drive removed from this server - details below";
+  if (j.label.indexOf("Change the CHAP login") === 0) return "\u2714 CHAP login saved - details below";
+  if (j.label.indexOf("Update the drive monitors") === 0) return "\u2714 Drive monitors checked - details below";
+  if (j.label.indexOf("Restart the PBS") === 0) return "\u2714 PBS services restarted";
+  return "\u2714 Done: " + j.label;
+}
+function askAdd() {
+  const box = $("#ask"); box.replaceChildren();
+  const a = h("div", "ask danger");
+  a.append(h("p", "", "Add another drive?"));
+  a.append(h("p", "warnline", "\u26A0 Choose the LUN with care. If you pick a LUN that already holds data and then choose to format it, that data is erased for good."));
+  a.append(h("p", "small", "The guide opens in a new tab. It shows the size and identity of the LUN before anything is formatted, and formatting only starts after you type ERASE. You can also keep a filesystem that is already on the LUN. Nothing is changed until you start an installation part in the guide."));
+  const row = h("div", "row"), yes = h("button", "btn go", "Open the add-drive guide"), no = h("button", "btn", "Cancel");
+  no.onclick = () => box.replaceChildren();
+  yes.onclick = async () => {
+    yes.disabled = true; yes.textContent = "Starting...";
+    try {
+      const r = await fetch(BASE + "/api/add_guide", {method: "POST", headers: {"X-PBS-Panel": "1", "Content-Type": "application/json"}, body: JSON.stringify({confirm: true})});
+      const j = await r.json();
+      box.replaceChildren();
+      const c = h("div", "job " + (r.ok ? "ok" : "fail"));
+      c.dataset.kind = "add";
+      if (r.ok) {
+        ADDBASE = NDRIVES;
+        const l = h("a", "", j.url); l.href = j.url; l.target = "_blank"; l.rel = "noopener noreferrer";
+        c.append(h("div", "jt", "\u2714 The add-drive guide is running. Open it here (new tab):"), l);
+        c.append(h("p", "small", "Your browser warns about the certificate - it is this server's own. The guide closes itself after 30 minutes without use, or with its own Close button."));
+        const cl = h("button", "btn", "Close"); cl.onclick = () => box.replaceChildren(); c.append(cl);
+      } else c.append(h("div", "", "Not started: " + (j.error || r.status)));
+      box.append(c);
+    } catch (e) { box.replaceChildren(); }
+  };
+  row.append(yes, no); a.append(row); box.append(a); (typeof inp !== "undefined" && inp ? inp : no).focus();
+}
+
+let SHOWN_STATE = "";
+function paintJob(j, now) {
+  const box = $("#job"), res = $("#res");
+  if (!j || !j.id || SEEN[j.id]) { box.replaceChildren(); return; }
+  if (!j.running && now - j.ended > 6 && SHOWN !== j.id) { SEEN[j.id] = true; box.replaceChildren(); return; }   // an old result from before this page was opened
+  const done = !j.running, ok = done && j.rc === 0, big = done && (!!j.out || !ok);
+  const key = j.running ? "run" : big ? "big" : "ok";
+  if (SHOWN === j.id && SHOWN_STATE === key) return;
+  SHOWN = j.id; SHOWN_STATE = key;
+  if (j.running) {
+    const c = h("div", "job run"); c.append(h("div", "jt", "Running: " + j.label + " ..."));
+    box.replaceChildren(c); res.replaceChildren(); return;
+  }
+  box.replaceChildren();
+  if (big) {      // a result with a log (or a failure) is a dialog in the middle of the screen
+    const c = h("div", "job " + (ok ? "ok" : "fail")), t = h("div", "jt", jobText(j));
+    const x = h("button", "btn x", "Close"); x.onclick = () => { SEEN[j.id] = true; res.replaceChildren(); };
+    t.prepend(x); c.append(t);
+    if (j.out) c.append(h("pre", "", j.out));
+    res.replaceChildren(c); x.focus();
+    return;
+  }
+  const f = h("div", "job ok flash"); f.append(h("div", "jt", jobText(j)));
+  box.replaceChildren(f);
+  setTimeout(() => { SEEN[j.id] = true; if (SHOWN === j.id) box.replaceChildren(); }, 6200);
+}
+function closeDialogs() {
+  const ab = $("#ask"), rb = $("#res");
+  if (ab.firstChild) { ab.replaceChildren(); return true; }
+  if (rb.firstChild) { SEEN[SHOWN] = true; rb.replaceChildren(); return true; }
+  return false;
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDialogs(); });
+for (const id of ["#ask", "#res"]) {
+  const el = $(id);
+  el.addEventListener("click", (e) => { if (e.target === el) closeDialogs(); });
+  new MutationObserver(() => document.documentElement.classList.toggle("lock", !!($("#ask").firstChild || $("#res").firstChild))).observe(el, {childList: true});
+}
+
+function push(d) {
+  const hi = HIST[d.name] || (HIST[d.name] = {r: [], w: [], l: []});
+  if (!d.io) return;
+  hi.r.push(d.io.read); hi.w.push(d.io.write); hi.l.push(Math.max(d.io.rlat, d.io.wlat));
+  for (const k of ["r", "w", "l"]) while (hi[k].length > MAXPTS) hi[k].shift();
+}
+
+function render(data) {
+  const g = $("#grid"), notes = $("#notes"), ho = data.host;
+  $("#hostline").textContent = ho.hostname + " · " + ho.ip + " · PBS " + (ho.pbs || "?") + " · " + ho.os;
+  const hl = data.health, pill = $("#pill");
+  pill.className = "pill " + hl.level;
+  $("#pilltxt").textContent = hl.level === "good" ? "ALL SYSTEMS HEALTHY" : hl.level === "warn" ? "NEEDS A LOOK" : "PROBLEM";
+  notes.replaceChildren();
+  hl.bad.forEach((t) => notes.append(h("li", "bad", t)));
+  hl.warn.forEach((t) => notes.append(h("li", "warn", t)));
+  paintJob(data.job, data.time);
+  NDRIVES = data.drives.length; LASTDRIVES = data.drives;
+  if (ADDBASE !== null && (data.drives.length > ADDBASE || (data.add && !data.add.running))) {
+    const fresh = data.drives.length > ADDBASE;
+    ADDBASE = null;
+    const ab = $("#ask");
+    if (ab.firstChild && ab.firstChild.dataset && ab.firstChild.dataset.kind === "add") ab.replaceChildren();   // the link is no longer needed
+    if (fresh) {
+      const n = h("div", "job ok flash"), t = h("div", "jt", "\u2714 New drive detected - the add-drive link is closed");
+      n.append(t); $("#note").replaceChildren(n); setTimeout(() => $("#note").replaceChildren(), 6200);
+    }
+  }
+  data.drives.forEach(push);
+  const frag = document.createDocumentFragment();
+  const srv = card("c4", "Server");
+  srv.append(kv([["Uptime", dur(ho.uptime)], ["Load", ho.load.join("  ") + "  (" + ho.cores + " cores)"], ["Kernel", ho.kernel], ["Installer", "v" + ho.installer]]));
+  const m = h("div"); m.style.marginTop = "10px";
+  m.append(meter("Memory", ho.mem_used, ho.mem_total), meter("System disk", ho.sysdisk.used, ho.sysdisk.total));
+  srv.append(m); frag.append(srv);
+  const ds = card("c8", "Backups · datastores");
+  if (!data.datastores.length) ds.append(h("p", "small", "No datastore found yet."));
+  data.datastores.forEach((x) => { const b = h("div", "ds"); b.append(h("div", "", x.name), x.missing ? meter(x.path, 0, 0, "drive not available") : meter(x.path, x.used, x.total)); ds.append(b); });
+  const sv = h("div", "svc"); sv.style.marginTop = "14px";
+  data.services.forEach((x) => sv.append(x.needed ? chip(x.name + " " + (x.active ? "active" : "inactive"), x.active ? "good" : (x.name === "fstrim.timer" ? "warn" : "bad")) : chip(x.name + " · not needed on a thick LUN", "")));
+  ds.append(h("h2", "", "Services")); ds.lastChild.style.marginTop = "16px"; ds.append(sv);
+  const rb = h("button", "btn warnb", "Restart PBS services");
+  rb.onclick = () => ask("restart_pbs", "", "Restart the PBS services", "Restarts proxmox-backup and proxmox-backup-proxy. A backup or job that is running right now will be interrupted, and the PBS web page is gone for a few seconds. Do not do this during a backup.", "", "WARNING: a backup that is running right now will be interrupted.");
+  const ra = h("div", "acts"); ra.append(rb); ds.append(ra);
+  frag.append(ds);
+  data.drives.forEach((d) => frag.append(drive(d)));
+  if (!data.drives.length) { const c = card("c12", "iSCSI"); c.append(h("p", "small", "No iSCSI drive was set up by this installer on this server.")); frag.append(c); }
+  const ad = card("c12", "Drives");
+  ad.append(h("p", "small", "Details, add a drive, change the CHAP login, remove a drive and update the monitors."));
+  const ab = h("button", "btn warnb", "Drives menu...");
+  ab.onclick = () => askMenu();
+  const aa = h("div", "acts"); aa.append(ab); ad.append(aa); frag.append(ad);
+  const lg = card("c12", "Monitor log · last lines" + (data.events ? " · " + data.events + " problem event(s) in 24 h" : ""));
+  const pre = h("pre", "log"); pre.textContent = data.log_tail.length ? data.log_tail.join("\n") : "The log is empty."; lg.append(pre);
+  const cb = h("button", "btn", "Clear the log...");
+  cb.onclick = () => ask("clear_log", "", "Clear the monitor log", "A copy of the log is saved next to it (iscsi-monitor.log.cleared-<date>), then the log is emptied. The yellow warning about problem events goes away. A problem that is still there stays visible, because that comes from the current status, not from the log.");
+  const ca = h("div", "acts"); ca.append(cb); lg.append(ca); frag.append(lg);
+  g.replaceChildren(frag);
+  const lp = g.querySelector(".log"); if (lp) lp.scrollTop = lp.scrollHeight;
+}
+
+async function tick() {
+  if (document.hidden) return;
+  try {
+    const r = await fetch(BASE + "/api/status", {method: "POST", headers: {"X-PBS-Panel": "1", "Content-Type": "application/json"}, body: JSON.stringify({visible: true}), cache: "no-store"});
+    if (!r.ok) throw new Error("http " + r.status);
+    render(await r.json()); FAILS = 0; $("#lost").classList.remove("on");
+  } catch (e) { if (++FAILS >= 2) $("#lost").classList.add("on"); }
+}
+function start() { clearInterval(TIMER); tick(); TIMER = setInterval(tick, 3000); }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) start(); });
+$("#quit").onclick = async () => {
+  try { await fetch(BASE + "/api/quit", {method: "POST", headers: {"X-PBS-Panel": "1", "Content-Type": "application/json"}, body: "{}"}); } catch (e) { /* closing */ }
+  clearInterval(TIMER); document.body.replaceChildren(h("p", "", "The panel is closed. Nothing was changed on the server. You can close this tab."));
+  document.body.firstChild.style.padding = "40px"; document.body.firstChild.style.textAlign = "center";
+};
+start();
+</script></body></html>
+'''
+
+
+if __name__ == "__main__":
+    main()
+WEB_PANEL_PY_EOF
 }
 
 # What the guide needs to know about this server (fills the first page)
@@ -8196,6 +9345,7 @@ web_info() {
         "$(command -v curl >/dev/null 2>&1 && echo 1 || echo 0)" \
         "$(command -v sendmail >/dev/null 2>&1 && echo 1 || echo 0)"
     printf 'motd_mode\t%s\n' "$(motd_conf_val MODE 2>/dev/null || true)"
+    printf 'add\t%s\n' "${PBS_WEB_ADD:-0}"
 }
 
 # The answers arrive as WA_* environment variables (the Python side has already limited them to
@@ -8206,6 +9356,10 @@ web_load_answers() {
     DO_REPO=${WA_DO_REPO:-1};       DO_UPGRADE=${WA_DO_UPGRADE:-1}
     DO_ISCSI=${WA_DO_ISCSI:-1};     DO_DS=${WA_DO_DS:-1}
     DO_NAG=${WA_DO_NAG:-0};         DO_MOTD=${WA_DO_MOTD:-1}
+    if [[ "${PBS_WEB_ADD:-0}" == "1" ]]; then
+        # --web-add: one more drive. No repository, upgrade, popup or login-screen changes.
+        ADD_DRIVE=1; DO_REPO=0; DO_UPGRADE=0; DO_NAG=0; DO_MOTD=0
+    fi
     PORTAL_IP="${WA_PORTAL:-}";     PORTAL_IP="${PORTAL_IP// /}"
     TARGET_IQN="${WA_IQN:-}"
     # chap_mode: 1 = a CHAP login typed here, 0 = no authentication, 2 = keep the login already stored
@@ -8770,6 +9924,16 @@ web_run_part3() {   # disk: (format if chosen), fstab, mount
         fatal "The LUN looks different from the one you inspected - stopping to protect your data."
     fi
     printf 'log\t  ✔ LUN identity confirmed again (%s, %s)\n' "$DEVICE_PATH" "$LUN_SIZE_H"
+    # the mount path is checked again BEFORE anything is formatted (it may have been taken since the page checked it)
+    if [[ "$DISK_ACTION" != "mounted" ]]; then
+        if ! check_mount_path "$MOUNT_PATH"; then
+            if [[ "$MP_ERR" == *"already in use by ${DEVICE_PATH}"* ]]; then
+                printf 'log\t  ℹ %s is already this LUN mounted by an earlier try.\n' "$MOUNT_PATH"
+            else
+                fatal "${MP_ERR} Nothing was formatted or changed. Go back to the Mount, datastore, extras page and choose another path."
+            fi
+        fi
+    fi
 
     # look at the disk right now and compare with what the page showed when you decided
     probe_lun
@@ -8815,7 +9979,7 @@ web_run_part3() {   # disk: (format if chosen), fstab, mount
     step_disk
     step_mount
     WEB_RUN_DONE=1
-    printf 'done\tok\tPart 3 is finished. The disk is mounted at %s and added to /etc/fstab.\n' "$MOUNT_PATH"
+    printf 'done\tok\tPart 3 is finished. The disk is mounted at %s and added to /etc/fstab. Next: part 4 installs the monitor and creates the datastore in PBS.\n' "$MOUNT_PATH"
 }
 
 web_run_part4() {   # monitor + boot order, datastore, subscription popup (optional), login screen
@@ -8931,9 +10095,10 @@ web_api() {
     esac
 }
 
-run_web() {
+run_web() {   # run_web [add]: "add" = the guide for one more drive (started from the panel)
     local self
-    WEB_MODE=1      # Ctrl+C only closes the guide: no "waiting for the running task" message
+    WEB_MODE=1
+    if [[ "${1:-}" == "add" ]]; then export PBS_WEB_ADD=1; fi      # Ctrl+C only closes the guide: no "waiting for the running task" message
     if [[ $EUID -ne 0 ]]; then
         echo "--web needs root. Run:  sudo $0 --web" >&2
         return 2
@@ -8947,12 +10112,196 @@ run_web() {
     INSTALL_STARTED=1
     web_basics
     self=$(readlink -f "$0")
-    echo "=== web guide v${VERSION} started $(date '+%F %T')" >> "$LOG_FILE"
+    echo "=== web guide v${VERSION} started $(date '+%F %T')${PBS_WEB_ADD:+ (add drive)}" >> "$LOG_FILE"
     web_guide_py | python3 -I -u - "$self" "${HOST_IP:-}" "$VERSION" "${WEB_PORT:-8443}" || true
     echo "=== web guide closed $(date '+%F %T')" >> "$LOG_FILE"
     return 0
 }
 
+run_panel() {   # --panel: a read-only live overview in the browser, closes itself when not used
+    local self
+    WEB_MODE=1
+    if [[ $EUID -ne 0 ]]; then
+        echo "--panel needs root. Run:  sudo $0 --panel" >&2
+        return 2
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "The control panel needs Python 3, and this server has none." >&2
+        return 1
+    fi
+    web_basics
+    self=$(readlink -f "$0")
+    web_panel_py | python3 -I -u - "$self" "${HOST_IP:-}" "$VERSION" "${WEB_PORT:-8443}" || true
+    return 0
+}
+
+# --web-remove-drive <name>: the panel's "Remove drive". The same steps and the same order as the
+# terminal's Remove a drive (run_remove_drive), without questions. The page has already asked the
+# person to type the drive name. NEVER erases data on the LUN and never touches the Synology.
+web_remove_drive() {
+    local name="${1:-}" script f ds ds_list busy shared=0 tmp failed=0 rc was_mounted=0
+    local TARGET="" PORTAL="" MOUNT_PATH=""
+    if [[ $EUID -ne 0 ]]; then echo "Needs root."; return 2; fi
+    if [[ ! "$name" =~ ^[A-Za-z0-9_.-]+$ ]]; then echo "Bad drive name - nothing was changed."; return 1; fi
+    script="/usr/local/bin/check-iscsi-session-${name}.sh"
+    if [[ ! -f "$script" ]]; then echo "No such drive - nothing was changed."; return 1; fi
+    touch "$LOG_FILE"; chmod 600 "$LOG_FILE"
+    echo "=== web-remove-drive v${VERSION} ${name} $(date '+%F %T')" >> "$LOG_FILE"
+    # shellcheck disable=SC1090
+    source <(grep -E '^(TARGET|PORTAL|MOUNT_PATH)=' "$script")
+    if [[ -z "$TARGET" || -z "$PORTAL" || -z "$MOUNT_PATH" ]]; then
+        echo "Could not read the drive details - nothing was changed."; return 1
+    fi
+    ds_list=$(datastores_on "$MOUNT_PATH" | paste -sd' ' - || true)
+    for f in /usr/local/bin/check-iscsi-session-*.sh; do
+        if [[ -f "$f" && "$f" != "$script" ]] && grep -qF "TARGET=$(printf '%q' "$TARGET")" "$f"; then shared=1; fi
+    done
+    for ds in $ds_list; do
+        busy=$(running_tasks_for "$ds")
+        if [[ "$busy" == "?" ]]; then
+            echo "Could not ask PBS whether a task is running on '${ds}'. Check PBS (Administration > Tasks) and try again. Nothing was changed."
+            return 1
+        elif [[ "$busy" -gt 0 ]]; then
+            echo "A task is running on datastore '${ds}' (backup, verify, garbage collection or sync). Wait for it to finish and try again. Nothing was changed."
+            return 1
+        fi
+    done
+    for ds in $ds_list; do
+        if ! proxmox-backup-manager datastore remove "$ds" >> "$LOG_FILE" 2>&1; then
+            echo "PBS could not remove datastore '${ds}'. Nothing else was changed."; return 1
+        fi
+        echo "OK  Datastore '${ds}' removed from PBS (the files stay on the LUN)"
+    done
+    tmp=$(mktemp); cron_without_monitor "$name" > "$tmp"; crontab_set "$tmp"; rm -f "$tmp"
+    flock -w 30 "/run/lock/iscsi-monitor-${name}.lock" true 2>/dev/null || true
+    echo "OK  Monitor stopped (cron job removed)"
+    if mountpoint -q "$MOUNT_PATH"; then
+        was_mounted=1
+        sync
+        umount "$MOUNT_PATH" >> "$LOG_FILE" 2>&1 || true
+        if mountpoint -q "$MOUNT_PATH"; then
+            tmp=$(mktemp)
+            { cron_without_monitor "$name"; echo "*/1 * * * * ${script} # iSCSI monitor for ${name}"; } > "$tmp"
+            crontab_set "$tmp"; rm -f "$tmp"
+            echo "STOPPED  ${MOUNT_PATH} is still mounted - something uses it. The datastore is already removed from PBS;"
+            echo "the mount, fstab line and iSCSI login are untouched and the monitor runs again."
+            echo "TIP: if your own SSH session is inside ${MOUNT_PATH}, type  cd /  there, then press Remove drive again."
+            fuser -vm "$MOUNT_PATH" 2>&1 | head -n 6 || true
+            return 1
+        fi
+    fi
+    if [[ $was_mounted -eq 1 ]]; then echo "OK  Unmounted ${MOUNT_PATH}"; else echo "OK  ${MOUNT_PATH} was not mounted"; fi
+    if awk -v p="$MOUNT_PATH" '!/^[[:space:]]*#/ && $2 == p { f = 1 } END { exit !f }' /etc/fstab; then
+        cp /etc/fstab "/etc/fstab.backup.$(date +%Y%m%d-%H%M%S)"
+        tmp=$(mktemp)
+        awk -v p="$MOUNT_PATH" '/^[[:space:]]*#/ || $2 != p' /etc/fstab > "$tmp"
+        cat "$tmp" > /etc/fstab; rm -f "$tmp"
+        echo "OK  Removed the /etc/fstab line (a copy is kept: /etc/fstab.backup.*)"
+    fi
+    if [[ -d "$MOUNT_PATH" ]]; then
+        chattr -i "$MOUNT_PATH" 2>/dev/null || true
+        if [[ -z "$(ls -A "$MOUNT_PATH" 2>/dev/null)" ]]; then
+            rmdir "$MOUNT_PATH" 2>/dev/null && echo "OK  Removed the empty directory ${MOUNT_PATH}"
+        else
+            echo "NOTE  ${MOUNT_PATH} is not empty (files on the local disk) - left in place"
+        fi
+    fi
+    for f in proxmox-backup proxmox-backup-proxy; do
+        rm -f "/etc/systemd/system/${f}.service.d/10-iscsi-${name}.conf"
+        rmdir "/etc/systemd/system/${f}.service.d" 2>/dev/null || true
+    done
+    systemctl daemon-reload
+    rm -f "$script" "$script".bak-* "/etc/pbs-iscsi-monitor-${name}.conf" "/run/lock/iscsi-monitor-${name}.lock" \
+          "/run/iscsi-monitor-${name}.state" "/run/iscsi-monitor-${name}.state."*
+    echo "OK  Monitor files and boot-order file removed"
+    if [[ $shared -eq 1 ]]; then
+        echo "OK  The iSCSI login is kept - another drive uses the same target"
+    else
+        timeout 60 iscsiadm -m node -T "$TARGET" -p "$PORTAL" --logout >> "$LOG_FILE" 2>&1 || {
+            rc=$?; if [[ $rc -ne 21 ]]; then echo "NOTE  Logout did not finish cleanly (code ${rc})"; failed=1; fi; }
+        if iscsiadm -m node -T "$TARGET" -p "$PORTAL" -o delete >> "$LOG_FILE" 2>&1; then
+            echo "OK  iSCSI settings for the target deleted on this server"
+        else
+            echo "NOTE  Could not delete the saved iSCSI settings: iscsiadm -m node -T ${TARGET} -p ${PORTAL} -o delete"
+            failed=1
+        fi
+    fi
+    echo "OK    drive ${name} removed (web)" >> "$LOG_FILE"
+    echo "Drive '${name}' is removed from this server. Nothing was erased on the LUN or changed on the Synology."
+    echo
+    echo "MANUAL STEP on your Proxmox VE host (not on this PBS server): remove the storage entry${ds_list:+ for ${ds_list}} under Datacenter > Storage, and check your backup jobs. This tool does NOT touch your Proxmox VE host."
+    echo "On the Synology, delete the LUN only if you want the space back (that deletes the backups on it)."
+    echo "Reload the PBS web page (F5): it may still show the removed datastore until you do."
+    return "$failed"
+}
+
+# --web-fix-login <name>: the panel's "Change the CHAP login". The same steps as --fix-login, without
+# questions. The username and the password arrive on stdin (two lines) and nowhere else: never in a
+# file, never in the command line of this script, never in the output. Like --fix-login, the login is
+# saved for the target (every drive on that target shares it) and tested when the session is not up.
+web_fix_login() {
+    local name="${1:-}" script LOGIN_RC=0 shared=""
+    local TARGET="" PORTAL="" MOUNT_PATH=""
+    if [[ $EUID -ne 0 ]]; then echo "Needs root."; return 2; fi
+    if [[ ! "$name" =~ ^[A-Za-z0-9_.-]+$ ]]; then echo "Bad drive name - nothing was changed."; return 1; fi
+    script="/usr/local/bin/check-iscsi-session-${name}.sh"
+    if [[ ! -f "$script" ]]; then echo "No such drive - nothing was changed."; return 1; fi
+    IFS= read -r -t 10 CHAP_USER || CHAP_USER=""
+    IFS= read -r -t 10 CHAP_PASS || CHAP_PASS=""
+    if [[ -z "$CHAP_USER" || -z "$CHAP_PASS" ]]; then
+        echo "No login was received - nothing was changed."; return 1
+    fi
+    touch "$LOG_FILE"; chmod 600 "$LOG_FILE"
+    echo "=== web-fix-login v${VERSION} ${name} $(date '+%F %T')" >> "$LOG_FILE"
+    # shellcheck disable=SC1090
+    source <(grep -E '^(TARGET|PORTAL|MOUNT_PATH)=' "$script")
+    if [[ -z "$TARGET" || -z "$PORTAL" ]]; then
+        echo "Could not read the target and portal of this drive - nothing was changed."; return 1
+    fi
+    TARGET_IQN="$TARGET"
+    PORTAL_IP="$PORTAL"
+    INITIATOR_IQN=$(awk -F= '/^InitiatorName=/ {print $2}' /etc/iscsi/initiatorname.iscsi 2>/dev/null || true)
+    ensure_iscsi_service
+    create_node_record
+    CHAP_MODE=1
+    CHAP_KEEP=0
+    apply_auth
+    node_update node.startup automatic
+    node_update node.session.timeo.replacement_timeout "$REPLACEMENT_TIMEOUT"
+    echo "OK  The CHAP login is saved on this server for the target ${TARGET##*:}"
+    echo "NOTE  Every drive on this target uses this login."
+    echo "fix-login: CHAP login re-entered for ${TARGET} (web)" >> "$LOG_FILE"
+    if session_active; then
+        echo "OK  The connection is already up - the new login is used at the next reconnect."
+        echo "NOTE  If you changed the password on the Synology first, nothing else is needed. The monitor reconnects with the new login if the connection ever drops."
+        rm -f /run/iscsi-monitor-*.state.authfail
+        return 0
+    fi
+    timeout 30 iscsiadm -m node -T "$TARGET_IQN" -p "$PORTAL_IP" --login >> "$LOG_FILE" 2>&1 || LOGIN_RC=$?
+    if [[ $LOGIN_RC -eq 0 || $LOGIN_RC -eq 15 ]]; then
+        echo "OK  Connected - the CHAP login works"
+        rm -f /run/iscsi-monitor-*.state.authfail
+        if [[ -n "$MOUNT_PATH" ]] && ! findmnt -rn -M "$MOUNT_PATH" >/dev/null 2>&1; then
+            sleep 3
+            if timeout 60 mount "$MOUNT_PATH" >> "$LOG_FILE" 2>&1; then
+                echo "OK  Mounted ${MOUNT_PATH}"
+            else
+                echo "NOTE  Could not mount ${MOUNT_PATH} yet - the monitor retries every minute."
+            fi
+        fi
+        return 0
+    fi
+    if [[ $LOGIN_RC -eq 24 ]]; then
+        echo "FAILED  The Synology rejected the login. Usually the username or password is wrong, or this server is not allowed to use the target."
+        echo "This server's initiator name: ${INITIATOR_IQN:-unknown}"
+    elif [[ $LOGIN_RC -eq 124 || $LOGIN_RC -eq 8 ]]; then
+        echo "FAILED  The Synology did not answer in time. Check the network and that the target is enabled."
+    else
+        echo "FAILED  The login failed (exit code ${LOGIN_RC}). Check the target's permissions and that a LUN is mapped to it."
+    fi
+    echo "The login is saved as typed. Change it again here when you know the right one."
+    return 1
+}
 usage() {
     cat <<EOF
 PBS Post-Install v${VERSION}
@@ -8967,6 +10316,7 @@ PBS Post-Install v${VERSION}
   ./pbs-post-install.sh --refresh-monitor  give existing drives the monitor script of this version
                                      (only the monitor script is replaced, nothing else is touched)
   ./pbs-post-install.sh --web        browser guide (the same installation in 4 steps with progress)
+  ./pbs-post-install.sh --panel      control panel in your browser: live overview, drives menu, safe buttons
   ./pbs-post-install.sh --uninstall  remove everything this installer set up (backups on the Synology stay)
   ./pbs-post-install.sh --dry-run    add to the installer, --add-drive, --remove-drive, --refresh-monitor or --uninstall:
                                      shows what would happen and changes nothing
@@ -9053,6 +10403,29 @@ main() {
             ;;
         --web)
             run_web || rc=$?
+            exit "$rc"
+            ;;
+        --panel)
+            run_panel || rc=$?
+            exit "$rc"
+            ;;
+        --web-add)
+            run_web add || rc=$?
+            exit "$rc"
+            ;;
+        --web-remove-drive)
+            WEB_MODE=1
+            web_remove_drive "${2:-}" || rc=$?
+            exit "$rc"
+            ;;
+        --web-refresh-monitor)
+            WEB_MODE=1; PANEL_YES=1
+            run_refresh_monitor || rc=$?
+            exit "$rc"
+            ;;
+        --web-fix-login)
+            WEB_MODE=1
+            web_fix_login "${2:-}" || rc=$?
             exit "$rc"
             ;;
         --web-api)

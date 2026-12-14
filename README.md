@@ -6,9 +6,9 @@
 
 **A guided post-install script for Proxmox Backup Server (PBS): a stable datastore on a Synology iSCSI LUN with CHAP, a self-healing connection, and a login screen that shows you the state of everything.**
 
-*Plain shell menus · CHAP · ext4 or XFS · keeps your data · repairs itself · live login dashboard · one-key self-update*
+*Plain shell menus · CHAP · ext4 or XFS · keeps your data · repairs itself · live login dashboard · browser control panel · one-key self-update*
 
-![version](https://img.shields.io/badge/version-1.14.0-2f81f7?style=for-the-badge)
+![version](https://img.shields.io/badge/version-1.15.0-2f81f7?style=for-the-badge)
 ![debian](https://img.shields.io/badge/Debian-13%20trixie-d70a53?style=for-the-badge&logo=debian&logoColor=white)
 ![pbs](https://img.shields.io/badge/Proxmox%20Backup%20Server-4.x-e57000?style=for-the-badge)
 ![bash](https://img.shields.io/badge/Bash-5.x-4eaa25?style=for-the-badge&logo=gnubash&logoColor=white)
@@ -19,7 +19,7 @@
 
 <sub>Demo with simulated data (example IP and drive names), not a real server.</sub>
 
-[Why](#why-this-exists) · [Features](#features) · [Quick start](#quick-start) · [Web guide](#the-web-guide) · [Synology guide](#step-1--prepare-the-synology) · [The installer](#what-the-installer-does) · [Login screen](#the-login-screen) · [Commands](#command-reference) · [Troubleshooting](#troubleshooting) · [FAQ](#faq)
+[Why](#why-this-exists) · [Features](#features) · [Quick start](#quick-start) · [Web guide](#the-web-guide) · [Control panel](#the-control-panel) · [Synology guide](#step-1--prepare-the-synology) · [The installer](#what-the-installer-does) · [Login screen](#the-login-screen) · [Commands](#command-reference) · [Troubleshooting](#troubleshooting) · [FAQ](#faq)
 
 </div>
 
@@ -46,6 +46,7 @@ This script walks you through the whole setup with questions first and changes s
 ### Setup you can follow
 
 - **Terminal or browser, your choice** (new in 1.14.0): start the script and pick *Terminal* or *Web guide*. The web guide asks the same questions in your browser, finds the Synology targets and LUNs for you, shows the plan and installs in four steps with progress. See [The web guide](#the-web-guide).
+- **A browser control panel for every day after the install** (new in 1.15.0): run `--panel` for a live overview of the server and every drive, with a Drives menu (details, add, CHAP login, remove, update the monitors) and a few buttons that always ask first. See [The control panel](#the-control-panel).
 - **Plain shell menus**: arrow keys, Enter, number keys. No whiptail or dialog boxes. Black background, colored text, progress bar, live step checklist.
 - **Synology guide** before anything is touched: how to create the LUN and target, **thin vs thick**, CHAP, initiator access, MTU.
 - **Pick from a list**: the target IQN is discovered from the Synology. You do not copy and paste IQNs.
@@ -80,7 +81,7 @@ This script walks you through the whole setup with questions first and changes s
 - **Interactive menu** (`pbs-menu`): the logo and status stay **frozen at the top** while the menus scroll below. **Drive cards** show every LUN with a small drive icon, thin/thick, filesystem, a usage bar and its connection. The items are grouped, with **badges** for what needs attention (updates, new installer, PBS stopped, a drive with a problem).
 - **`--status`** health check you can also run from cron (exit codes 0 / 1 / 2).
 - **`--fix-login`** to type the CHAP login again for an installed target.
-- **Drives menu**: see the details of every drive, **add another LUN**, or **remove a drive** again (datastore, monitor, mount and iSCSI login) in the safe order. See [Drives: add and remove](#drives-add-and-remove).
+- **Drives menu** (in `pbs-menu` and in the control panel): see the details of every drive, **add another LUN**, change the CHAP login, or **remove a drive** again (datastore, monitor, mount and iSCSI login) in the safe order. See [Drives: add and remove](#drives-add-and-remove).
 
 ### The rest of a post-install
 
@@ -215,6 +216,8 @@ How it protects you:
 - The installation **keeps running on the server** if you close the page or the terminal. Start `--web` again to follow it. If a part is interrupted (for example by a power cut), the page says so and you can run it again.
 - Every part checks the LUN again before it touches anything (size and WWN), and stops if it looks different from the one you looked at.
 
+To add one more drive later, the guide has an **add mode** (the control panel opens it for you, or `pbs-post-install.sh --web-add`): no repository, upgrade, popup or login-screen questions, a free mount path and datastore name are suggested, and the LUN list marks a LUN that already is a drive on this server in red and a free one in green. The guide's last page has an **Add another drive** button.
+
 If the server has no Python 3, the *Web guide* choice is not offered; use the terminal.
 
 <div align="center">
@@ -226,6 +229,49 @@ If the server has no Python 3, the *Web guide* choice is not offered; use the te
 <img src="webguide-install.png" alt="Web guide: the installation in four parts, each marked done" width="760">
 
 <sub>Screenshots from a test server with simulated data (example names and sizes), not a real backup server.</sub>
+
+</div>
+
+---
+
+## The control panel
+
+Run `./pbs-post-install.sh --panel`. Like the web guide it prints a link such as `https://<server-ip>:8443/<secret>/`; open it in a browser on your own computer (your browser warns about the certificate because it is this server's own PBS certificate; the connection is encrypted). The page refreshes every 3 seconds while the tab is visible. It needs Python 3.
+
+**What you see**
+
+- the server: uptime, load, kernel, installer version, memory and system disk;
+- the PBS datastores with their space, and the services (`proxmox-backup`, `proxmox-backup-proxy`, `iscsid`, `cron`, `fstrim.timer`);
+- one card per iSCSI drive: session, mount (read-write or read-only), thin or thick LUN, the monitor, a space ring, throughput and latency for the last 5 minutes, and the last lines of the monitor log;
+- a status pill at the top. A problem (a lost session, a read-only mount, a drive that is not mounted, a missing monitor job, a stopped PBS service) turns it red and pulses, with the reason. A drive that is more than 85% full, or problems in the monitor log from the last 24 hours, show as a warning.
+
+**What you can press.** Every button asks first, and shows a result when it is done.
+
+| Button | What it does |
+|---|---|
+| **Check and repair now** | Runs the same check the monitor runs every minute. A healthy drive is left alone |
+| **TRIM now** | Gives free space back to the Synology (thin LUNs with space reclaim only) |
+| **Restart PBS services** | Restarts `proxmox-backup` and `proxmox-backup-proxy`. Warns first, because a running backup is interrupted |
+| **Clear the log...** | Saves a copy of the monitor log next to it, then empties it |
+| **Drives menu...** | Drive details · **Add a drive** (opens the web guide in add mode in a new tab) · **Change the CHAP login** · **Remove a drive** (you type the drive name; the same safe order as in [Drives: add and remove](#drives-add-and-remove)) · **Update the drive monitors** |
+
+**Uninstall everything** is not offered in the browser on purpose. Use `pbs-menu`, then *Drives*, then *Uninstall everything*, in the shell.
+
+**How it protects you**
+
+- The link contains a secret code. The page only answers to that link and its own address, stops after too many wrong links, after 30 minutes without use, or after three hours.
+- It runs **fixed commands only**, never anything typed into the page, and never formats a disk. Formatting belongs to the web guide, and needs `ERASE` typed.
+- Remove, restart, TRIM and the others are confirmed again on the server side, and *Remove* needs the drive name typed.
+- The **CHAP password** is sent over HTTPS to the program that changes the login, and never written to a log or a file by the panel (it is stored in the iSCSI settings, like at the installation). If the server has no HTTPS certificate, the panel refuses to take a password from another computer.
+- *Remove a drive* never erases data on the LUN. In Proxmox VE you still have to remove the storage entry yourself (Datacenter › Storage); the panel does not touch your Proxmox VE host.
+
+<div align="center">
+
+<img src="panel-overview.png" alt="Control panel: server, datastores, services and an iSCSI drive card with space ring and graphs" width="760">
+
+<img src="panel-drives-menu.png" alt="Control panel: the Drives menu with details, add, CHAP login, remove and update the monitors" width="760">
+
+<sub>Screenshots from a test server (example names and sizes), not a real backup server.</sub>
 
 </div>
 
@@ -365,7 +411,7 @@ It only runs for **root** in an interactive terminal. `scp`, `rsync` and scripts
 
 ## Drives: add and remove
 
-Menu item **2 Drives** (or `pbs-menu`, then `2`) opens a small submenu:
+Menu item **2 Drives menu** (or `pbs-menu`, then `2`) opens a small submenu. The control panel has the same menu (without *Uninstall everything*):
 
 | Entry | What it does |
 |---|---|
@@ -427,6 +473,8 @@ The file is downloaded over HTTPS from this repository's release tag. You trust 
 ```text
 ./pbs-post-install.sh                 interactive installer
 ./pbs-post-install.sh --web           the browser guide (the same installation, in four steps)
+./pbs-post-install.sh --web-add       the browser guide in add mode: connect one more drive
+./pbs-post-install.sh --panel         the browser control panel: live overview, Drives menu, safe buttons
 ./pbs-post-install.sh --status        health dashboard, changes nothing
 ./pbs-post-install.sh --fix-login     type the CHAP username/password again
 ./pbs-post-install.sh --add-drive     connect one more Synology LUN
@@ -668,6 +716,8 @@ The datastore itself is removed in the PBS web UI (Datastore › Remove). That d
 
 ## Tested, and not yet tested
 
+**The control panel (v1.15.0):** run by the author on a test server (not a server with backups) against a real Synology with two drives, one thin and one thick LUN: the live overview, *Check and repair now* (it reconnected a dropped session), *TRIM now* on the thin LUN, *Restart PBS services*, *Clear the log*, *Change the CHAP login*, *Update the drive monitors* (both drives already had the current text), *Remove a drive* (everything was gone afterwards: datastore, fstab line, cron job, monitor files, session), *Add a drive* through the panel and the add mode of the web guide (two drives on one target, ext4 and XFS), adding a drive again after it was removed, and the red alarm when a session is lost. **Tested against simulated tools only:** an actual monitor update through the panel (an older monitor script being replaced), and the refusal to take a password when the page is plain HTTP. Please try the panel on a test server first.
+
 **The web guide (v1.14.0):** run by the author on a test server (not a server with backups) against a real Synology: finding targets and LUNs, the CHAP login test, parts 1 to 4 with a new 5 GB thick LUN formatted as ext4, the login dashboard and the health check afterwards, and a reboot (the disk came back by itself). It kept running when the terminal was closed with Ctrl+C. **Tested against simulated tools only:** keeping an existing filesystem or PBS datastore through the guide, XFS, the refusals (a LUN that changed, a missing `ERASE`, a part run twice) and retrying a part that failed halfway. Please try the guide on a test server first.
 
 **Developed and run against:** Proxmox Backup Server 4.2.x on Debian 13 (trixie), a Synology NAS over iSCSI with CHAP, one thin and one thick LUN (ext4), with TRIM and the login dashboard on two drives.
@@ -678,13 +728,13 @@ The datastore itself is removed in the PBS web UI (Datastore › Remove). That d
 
 **Independent lab test by someone else:** MrPlanB tested the script in the video ["Proxmox Backup Server Synology NAS over iSCSI (Lab Test): I Pulled the NAS Mid-Backup"](https://www.youtube.com/watch?v=UnG7vLLRobQ) (v1.12.5, then the self-update to v1.12.6) on Proxmox Backup Server 4.2.14 on Debian 13, with a Linux iSCSI target standing in for the Synology. He tried a wrong CHAP password, a NAS reboot during a backup, and the NAS switched off for 4 and for 12 minutes, plus the self-update and its rollback. Real Synology and DSM were not part of his test, and he points out what he would fix first. Two of his findings were fixed in v1.12.7: the installer now installs cron itself, and the monitor log no longer reports a mount or reconnect that did not happen.
 
-`shellcheck` (0.10.0) is clean on v1.14.0 for the installer, the generated login screen (`pbs-motd`) and the generated monitor script, checked by the author on a real server. The generated monitor script is clean from v1.12.6. The monitor script of a drive set up with an older version keeps its old text (two harmless SC2034 notes about unused variables) until you update it. To fix it right away: `pbs-post-install.sh --refresh-monitor` (see [Updating the installer](#updating-the-installer)).
+`shellcheck` (0.10.0) is clean on v1.15.0 for the installer, the generated login screen (`pbs-motd`) and the generated monitor script, checked by the author on a real server. The generated monitor script is clean from v1.12.6. The monitor script of a drive set up with an older version keeps its old text (two harmless SC2034 notes about unused variables) until you update it. To fix it right away: `pbs-post-install.sh --refresh-monitor` (see [Updating the installer](#updating-the-installer)).
 
 ---
 
 ## Roadmap
 
-- A browser control panel for day-to-day use after the install (live overview, drives, settings) - an idea, not started
+- A control panel that is always on (a fixed address with a password, for example as an app icon on a phone) - an idea, not started. Today the panel starts when you ask for it and closes itself
 - Backblaze B2 as a remote datastore (PBS S3 datastores, tech preview)
 - Datastore prune and garbage-collection presets
 
