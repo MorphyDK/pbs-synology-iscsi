@@ -296,6 +296,14 @@ An **offsite backup** is a copy of your backups that lives somewhere else, so a 
 
 If you are unsure, take the first one.
 
+<div align="center">
+
+<img src="offsite-choose-way.png" alt="Terminal: How should the offsite copy work? Keep a backup of an existing datastore in the cloud, or create an offsite datastore in Backblaze" width="760">
+
+<sub>The choice in the terminal. The control panel has the same choice under Advanced. Screenshots are from a test server.</sub>
+
+</div>
+
 ### Before you start (in Backblaze, one time)
 
 1. Make a **private bucket** (B2 Cloud Storage › Buckets). The name may only use **small letters (a-z), digits and `-`**, 6 to 50 characters, and must not start with `b2-`. Backblaze itself allows capital letters, PBS does not (the setup tells you at once; a bucket cannot be renamed, so make a new one).
@@ -317,6 +325,26 @@ Both ask for the same things and do the same steps:
 4. **The cache folder and its largest size** (see the next section). Both are chosen for you if you do nothing.
 5. **How long to keep backups** (default 14 daily, 8 weekly, 6 monthly), **when to run garbage collection** (default Saturday 05:00), **how often to verify** (default monthly) and, in *Copy*, **what time the copy runs** (default 02:00).
 6. **Confirm.** The terminal shows a plan with every step first (and `--dry-run` shows it without changing anything); the panel shows a summary of what will happen before you press *Set up*. If a step fails, everything that was created is removed again.
+
+<div align="center">
+
+<img src="offsite-start-menu.png" alt="Terminal: the installer start menu with Control panel and Offsite copy" width="640">
+
+<img src="offsite-terminal-plan.png" alt="Terminal: the plan with the six steps before you confirm" width="760">
+
+<sub>The start menu (choose 4, Offsite copy) and the plan you confirm in the terminal.</sub>
+
+</div>
+
+<div align="center">
+
+<img src="offsite-panel-setup.png" alt="Control panel: Set up an offsite copy, with bucket, endpoint, keyID and applicationKey" width="600">
+
+<img src="offsite-panel-advanced.png" alt="Control panel: the Advanced part with cache folder and size, copy time, verify and keep numbers" width="600">
+
+<sub>The same setup in the control panel. The yellow warning is because this test server has only 22 GiB free.</sub>
+
+</div>
 
 The script then creates: a PBS S3 endpoint (with the Backblaze quirk `skip-if-none-match-header`), the datastore in the bucket, a prune job, a garbage-collection schedule, a verify job and, in *Copy*, the sync job (it never deletes data in the bucket because it vanished locally). In *Copy* you can start the first copy right away or wait for the schedule.
 
@@ -342,6 +370,16 @@ Backblaze B2 (checked December 2026 on Backblaze's own pages): about **6.95 USD 
 
 The terminal menu and the panel card do the same things:
 
+<div align="center">
+
+<img src="offsite-panel-card.png" alt="Control panel: the Offsite copy card with last copy OK and the buttons Copy now, Verify now, Change settings and Remove" width="760">
+
+<img src="offsite-terminal-menu.png" alt="Terminal: the Offsite copy menu with Status, Set up, Copy now, Verify now, Change settings, Remove and Back" width="760">
+
+<sub>The Offsite copy card in the control panel, and the same menu in the terminal.</sub>
+
+</div>
+
 | | What it does |
 |---|---|
 | **Status** | Whether the copy is healthy, when it last ran, the cache, the prune, verify and garbage-collection plans |
@@ -350,11 +388,29 @@ The terminal menu and the panel card do the same things:
 | **Change settings** | How long to keep backups (prune), the copy time, garbage collection and the verify plan. The name, the cache folder and the cache size cannot be changed here: to change them, remove the setup and make it again |
 | **Remove** | See below |
 
+<div align="center">
+
+<img src="offsite-panel-settings.png" alt="Control panel: Change the settings of the offsite copy" width="520">
+
+<img src="offsite-panel-verify.png" alt="Control panel: Verify now asks first and explains the download" width="700">
+
+<sub>Change settings, and the question before a Verify now.</sub>
+
+</div>
+
 These use PBS's own words: *Verify* reads the backups back and checks them, *Prune* removes old backups by your keep rules, *Garbage collection* frees the space of data nobody uses any more. If you change these directly in the PBS web interface, this tool's status does not notice.
 
 ### Remove cleans up after itself
 
 *Remove* takes the sync job, the verify and prune jobs, the datastore entry and the S3 endpoint off this server, and then **deletes the local cache folder** whatever you named it, and the empty `/var/lib/pbs-s3-cache` folder after it. It **never deletes your backups in the bucket** (they keep costing storage until you delete them in Backblaze, or delete the backups in PBS and let garbage collection run first) and it never touches your local datastore.
+
+<div align="center">
+
+<img src="offsite-terminal-remove.png" alt="Terminal: Remove an offsite copy, with the local cache folder and the empty pbs-s3-cache folder deleted" width="760">
+
+<sub>Remove in the terminal: nothing in the bucket or in your own datastore is touched.</sub>
+
+</div>
 
 The cache folder is only left alone when deleting it would be dangerous: a system folder (such as `/`, `/var/lib` or `/mnt`), a disk or mount point, a symbolic link, a folder inside or around a datastore, or a folder another offsite copy uses. The script then says so and tells you what to delete yourself.
 
