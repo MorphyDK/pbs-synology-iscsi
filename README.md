@@ -8,7 +8,7 @@
 
 *Plain shell menus · CHAP · ext4 or XFS · keeps your data · repairs itself · live login dashboard · browser control panel · one-key self-update*
 
-![version](https://img.shields.io/badge/version-1.15.0-2f81f7?style=for-the-badge)
+![version](https://img.shields.io/badge/version-1.16.0-2f81f7?style=for-the-badge)
 ![debian](https://img.shields.io/badge/Debian-13%20trixie-d70a53?style=for-the-badge&logo=debian&logoColor=white)
 ![pbs](https://img.shields.io/badge/Proxmox%20Backup%20Server-4.x-e57000?style=for-the-badge)
 ![bash](https://img.shields.io/badge/Bash-5.x-4eaa25?style=for-the-badge&logo=gnubash&logoColor=white)
@@ -19,7 +19,7 @@
 
 <sub>Demo with simulated data (example IP and drive names), not a real server.</sub>
 
-[Why](#why-this-exists) · [Features](#features) · [Quick start](#quick-start) · [Web guide](#the-web-guide) · [Control panel](#the-control-panel) · [Synology guide](#step-1--prepare-the-synology) · [The installer](#what-the-installer-does) · [Login screen](#the-login-screen) · [Commands](#command-reference) · [Troubleshooting](#troubleshooting) · [FAQ](#faq)
+[Why](#why-this-exists) · [Features](#features) · [Quick start](#quick-start) · [Web guide](#the-web-guide) · [Control panel](#the-control-panel) · [Offsite copy](#offsite-copy-backblaze-b2) · [Synology guide](#step-1--prepare-the-synology) · [The installer](#what-the-installer-does) · [Login screen](#the-login-screen) · [Commands](#command-reference) · [Troubleshooting](#troubleshooting) · [FAQ](#faq)
 
 </div>
 
@@ -47,6 +47,7 @@ This script walks you through the whole setup with questions first and changes s
 
 - **Terminal or browser, your choice** (new in 1.14.0): start the script and pick *Terminal* or *Web guide*. The web guide asks the same questions in your browser, finds the Synology targets and LUNs for you, shows the plan and installs in four steps with progress. See [The web guide](#the-web-guide).
 - **A browser control panel for every day after the install** (new in 1.15.0): run `--panel` for a live overview of the server and every drive, with a Drives menu (details, add, CHAP login, remove, update the monitors) and a few buttons that always ask first. See [The control panel](#the-control-panel).
+- **An offsite backup in Backblaze** (new in 1.16.0): send a copy of your backups to Backblaze B2 every night, or back up straight into the cloud, from the terminal or the control panel. The cache can never fill the server's disk, *Verify now* reads the copy back, and *Remove* cleans up completely. See [Offsite copy](#offsite-copy-backblaze-b2).
 - **Plain shell menus**: arrow keys, Enter, number keys. No whiptail or dialog boxes. Black background, colored text, progress bar, live step checklist.
 - **Synology guide** before anything is touched: how to create the LUN and target, **thin vs thick**, CHAP, initiator access, MTU.
 - **Pick from a list**: the target IQN is discovered from the Synology. You do not copy and paste IQNs.
@@ -277,6 +278,96 @@ Run `./pbs-post-install.sh --panel`. Like the web guide it prints a link such as
 
 ---
 
+## Offsite copy (Backblaze B2)
+
+An **offsite backup** is a copy of your backups that lives somewhere else, so a fire, a theft or a dead NAS cannot take both. This script can send it to **Backblaze B2**, a cheap cloud storage, using Proxmox Backup Server's own S3 datastore (officially supported from PBS 4.2). You do not need to know S3: you answer four questions and the script does the rest.
+
+> **New in 1.16.0.** Run by the author on a test Proxmox Backup Server against a real Backblaze bucket, in the terminal and in the control panel (see [Tested](#tested-and-not-yet-tested) for what was and was not run). Try it on a test server with a small bucket first.
+
+### Pick one of two ways
+
+| | **Keep a backup of an existing datastore in the cloud** (recommended) | **Create an offsite datastore in Backblaze** |
+|---|---|---|
+| Short name | *Copy* | *Direct* |
+| What happens | Your backups stay where they are (for example on the Synology). A PBS **sync job** sends a copy to Backblaze, by default every night at 02:00, and only the new data | Proxmox VE backs up **straight into Backblaze**. There is no other copy |
+| Good | Backups stay fast and work without internet. You have two copies | One copy to look after. No extra space on your NAS |
+| Costs you | Storage in Backblaze for the second copy | Backups and restores run at **internet speed**, and a backup fails when the line is down |
+| Proxmox VE | Not touched | You add the datastore as a storage yourself (Datacenter › Storage › Add › Proxmox Backup Server) |
+
+If you are unsure, take the first one.
+
+### Before you start (in Backblaze, one time)
+
+1. Make a **private bucket** (B2 Cloud Storage › Buckets). The name may only use **small letters (a-z), digits and `-`**, 6 to 50 characters, and must not start with `b2-`. Backblaze itself allows capital letters, PBS does not (the setup tells you at once; a bucket cannot be renamed, so make a new one).
+2. In the bucket's *Lifecycle Settings* choose **Keep only the last version** (newer screens: *Keep only the latest version of each object*). Otherwise deleted data stays as hidden versions that still cost money.
+3. Make an **Application Key** with *Read and Write* for **this one bucket only**, and tick **Allow List All Bucket Names**. Write down the **keyID**, the **applicationKey** (shown once) and the bucket's **Endpoint** (like `s3.eu-central-003.backblazeb2.com`).
+
+Never paste the key anywhere except into this tool.
+
+### Set it up
+
+- **In the control panel:** the *Offsite copy* card, then *Set up offsite copy...*
+- **In the terminal:** start `./pbs-post-install.sh` and choose *Offsite copy (Backblaze B2)*, or run `./pbs-post-install.sh --offsite` (also in `pbs-menu`, *Drives menu*). Add `--dry-run` to see every step and change nothing.
+
+Both ask for the same things and do the same steps:
+
+1. **Which way** (see above). In *Copy* you also choose which datastore to copy.
+2. **Bucket, endpoint, keyID, application key.** The script tests the key against the bucket before it creates anything.
+3. **A name for the offsite datastore** (default `b2-offsite`, the next free one if that is taken). The name is also the folder prefix in the bucket, so a different name does not see the data of another one; use the **same name** to find old data again.
+4. **The cache folder and its largest size** (see the next section). Both are chosen for you if you do nothing.
+5. **How long to keep backups** (default 14 daily, 8 weekly, 6 monthly), **when to run garbage collection** (default Saturday 05:00), **how often to verify** (default monthly) and, in *Copy*, **what time the copy runs** (default 02:00).
+6. **Confirm.** The terminal shows a plan with every step first (and `--dry-run` shows it without changing anything); the panel shows a summary of what will happen before you press *Set up*. If a step fails, everything that was created is removed again.
+
+The script then creates: a PBS S3 endpoint (with the Backblaze quirk `skip-if-none-match-header`), the datastore in the bucket, a prune job, a garbage-collection schedule, a verify job and, in *Copy*, the sync job (it never deletes data in the bucket because it vanished locally). In *Copy* you can start the first copy right away or wait for the schedule.
+
+### The local cache (read this before you choose a disk size)
+
+A PBS S3 datastore keeps a **local cache** of what is in the bucket, on the Proxmox Backup Server's own disk. It is a **greedy cache**: it grows until it has used the space it is allowed, and then removes the oldest data. PBS recommends 64 to 128 GiB for it.
+
+- The script **limits the cache** (`max-cache-size`) so it can never fill the server's disk. Left alone it uses **half of the free space, but between 4 and 128 GiB**. You can type your own number (in GiB) in the terminal and in the panel. It cannot be larger than the free space.
+- The folder defaults to `/var/lib/pbs-s3-cache/<name>`, or one you name. It must be empty when you set up, and never lies inside a datastore. If the free space is small, the script shows the numbers and offers another disk; below 16 GiB it refuses.
+- The size is chosen when the datastore is created. This tool does not change it afterwards.
+- The **Usage** bar in the PBS datastore summary shows the disk that holds the cache, not the size of the bucket.
+- A restore right after a backup is usually served from the cache, not from Backblaze. That is fast, but it also means such a restore does not prove that the copy in the bucket is complete. See *Verify now*.
+
+**Rule of thumb for a new PBS VM:** a system disk of **100 to 150 GB** if you want an offsite copy, or a second disk for the cache.
+
+### What it costs
+
+Backblaze B2 (checked December 2026 on Backblaze's own pages): about **6.95 USD per TB per month** (the first 10 GB are free), uploads and API calls are free, and **downloads are free up to 3 times what you store**, then 0.01 USD per GB. A **verify downloads the data it checks**, so how often matters. For 452 GB stored: a monthly check is about 0.45 TB (inside the free amount), a weekly check about 1.8 TB (roughly 4 to 5 USD extra per month), a daily check about 13.6 TB (roughly 120 USD). Restores count towards the free amount too. Monthly is the default; weekly or off can be chosen.
+
+**A copy that is never checked is only a hope.** Run *Verify now* now and then, and restore a small VM from the offsite copy once.
+
+### Every day: the Offsite copy card and the terminal menu
+
+The terminal menu and the panel card do the same things:
+
+| | What it does |
+|---|---|
+| **Status** | Whether the copy is healthy, when it last ran, the cache, the prune, verify and garbage-collection plans |
+| **Copy now** | Runs the copy job at once and waits for PBS's summary (*Copy* setups only) |
+| **Verify now** | PBS **reads every backup in the offsite datastore back from the bucket** and checks it. This downloads data (see the costs) and can take a long time; the script asks first |
+| **Change settings** | How long to keep backups (prune), the copy time, garbage collection and the verify plan. The name, the cache folder and the cache size cannot be changed here: to change them, remove the setup and make it again |
+| **Remove** | See below |
+
+These use PBS's own words: *Verify* reads the backups back and checks them, *Prune* removes old backups by your keep rules, *Garbage collection* frees the space of data nobody uses any more. If you change these directly in the PBS web interface, this tool's status does not notice.
+
+### Remove cleans up after itself
+
+*Remove* takes the sync job, the verify and prune jobs, the datastore entry and the S3 endpoint off this server, and then **deletes the local cache folder** whatever you named it, and the empty `/var/lib/pbs-s3-cache` folder after it. It **never deletes your backups in the bucket** (they keep costing storage until you delete them in Backblaze, or delete the backups in PBS and let garbage collection run first) and it never touches your local datastore.
+
+The cache folder is only left alone when deleting it would be dangerous: a system folder (such as `/`, `/var/lib` or `/mnt`), a disk or mount point, a symbolic link, a folder inside or around a datastore, or a folder another offsite copy uses. The script then says so and tells you what to delete yourself.
+
+### Good to know
+
+- Data lies in the bucket as PBS holds it: **not encrypted** unless your backups are encrypted (client-side encryption in Proxmox VE). This tool does not set up encryption.
+- The secret key is handed to `proxmox-backup-manager` once, as a command-line argument, so other users on the server can see it in the process list for a moment. It is never written to a file, a log or a page by this tool; PBS keeps it in its own configuration. Use a key limited to one bucket. The panel only accepts the key over HTTPS (or from the server itself), and passes it on without storing it.
+- **PBS older than 4.2:** S3 storage is officially supported from 4.2. The setup shows a note on an older version; it worked on 4.0.11 in our test, but updating PBS first is recommended.
+- Do not delete data in the Backblaze web page behind PBS's back. Delete backups in PBS, let garbage collection run, or use *Remove*.
+- Your Proxmox VE host is not touched by this tool.
+
+---
+
 ## What the installer does
 
 ### Setup (questions only)
@@ -475,6 +566,7 @@ The file is downloaded over HTTPS from this repository's release tag. You trust 
 ./pbs-post-install.sh --web           the browser guide (the same installation, in four steps)
 ./pbs-post-install.sh --web-add       the browser guide in add mode: connect one more drive
 ./pbs-post-install.sh --panel         the browser control panel: live overview, Drives menu, safe buttons
+./pbs-post-install.sh --offsite       offsite copy of your backups to Backblaze B2 (add --dry-run to just look)
 ./pbs-post-install.sh --status        health dashboard, changes nothing
 ./pbs-post-install.sh --fix-login     type the CHAP username/password again
 ./pbs-post-install.sh --add-drive     connect one more Synology LUN
@@ -529,6 +621,9 @@ It prints plain text when piped, so it works in cron:
 | `/var/log/pbs-motd-update.log` | What the installer self-update did |
 | `/usr/local/sbin/pbs-post-install.sh` | Copy of this script |
 | `/var/log/pbs-post-install.log` | Installer log (mode 600) |
+| `/var/lib/pbs-post-install/offsite/` | Only if you set up an offsite copy: one small settings file per copy (names, mode, plans; **no key**) |
+| PBS configuration (`/etc/proxmox-backup/`) | Only for an offsite copy: an S3 endpoint (PBS keeps the key here), the offsite datastore, prune, verify and sync jobs |
+| `/var/lib/pbs-s3-cache/<name>` (or the folder you chose) | Only for an offsite copy: the local cache. Deleted again by *Remove* |
 
 ---
 
@@ -716,6 +811,8 @@ The datastore itself is removed in the PBS web UI (Datastore › Remove). That d
 
 ## Tested, and not yet tested
 
+**Offsite copy (v1.16.0):** run by the author on a **test** Proxmox Backup Server (not a server with backups) against a **real Backblaze B2 bucket** (EU Central, small amounts of data) on PBS 4.2.15, and earlier on 4.0.11. **Run for real, in the terminal and in the control panel:** the setup several times (with a key limited to one bucket, with your own datastore name and cache folder, with the cache size left automatic and typed by hand), a wrong key and a capital letter in the bucket name (in the terminal: a clear message, everything created is removed again), *Copy now* with the PBS summary, garbage collection, *Prune All* and the verify job on the S3 datastore (all OK), *Verify now* (all OK), *Change settings*, downloading `etc.pxar` back out of the bucket, and **direct mode with a real Proxmox VE** (the datastore added as a storage: backups of three containers and restores of a container to new IDs, all OK), and *Remove* in both the terminal and the panel, with the cache folder and the empty `pbs-s3-cache` folder gone afterwards. **Please note:** a restore right after a backup is served from the local cache, so it did not read from Backblaze. **Tested against simulated tools only:** the failure of each setup step with the automatic undo, direct mode failures, a weekly verify or none, refused input, the safety checks before a cache folder is deleted, and that the key never appears in the page, the log, a file or the output. **Not yet run:** a large copy (how long the first full copy takes), restoring a whole VM from an **empty cache** (straight from the bucket), the **scheduled** runs (the nightly copy, prune, garbage collection and the monthly verify have never run by their schedule), what a verify downloads from a bigger copy, what happens when the cache is full or the disk is full, changing the cache size afterwards, two offsite copies side by side on real Backblaze, encryption, and the Backblaze bill (the prices above are read from Backblaze's pages). Try it on a test server with a small bucket first, and test a restore.
+
 **The control panel (v1.15.0):** run by the author on a test server (not a server with backups) against a real Synology with two drives, one thin and one thick LUN: the live overview, *Check and repair now* (it reconnected a dropped session), *TRIM now* on the thin LUN, *Restart PBS services*, *Clear the log*, *Change the CHAP login*, *Update the drive monitors* (on the test server both drives already had the current text), *Remove a drive* (everything was gone afterwards: datastore, fstab line, cron job, monitor files, session), *Add a drive* through the panel and the add mode of the web guide (two drives on one target, ext4 and XFS), adding a drive again after it was removed, and the red alarm when a session is lost. **Run on a real server (16 Dec 2026):** *Update the drive monitors* in the panel on a live Proxmox Backup Server with one Synology drive whose monitor script was v1.13.0: it was replaced with the v1.15.0 one, the old copy was kept as a `.bak-<date>` file, and the drive stayed healthy. **Tested against simulated tools only:** the refusal to take a password when the page is plain HTTP. Please try the panel on a test server first.
 
 **The web guide (v1.14.0):** run by the author on a test server (not a server with backups) against a real Synology: finding targets and LUNs, the CHAP login test, parts 1 to 4 with a new 5 GB thick LUN formatted as ext4, the login dashboard and the health check afterwards, and a reboot (the disk came back by itself). It kept running when the terminal was closed with Ctrl+C. **Tested against simulated tools only:** keeping an existing filesystem or PBS datastore through the guide, XFS, the refusals (a LUN that changed, a missing `ERASE`, a part run twice) and retrying a part that failed halfway. Please try the guide on a test server first.
@@ -735,7 +832,7 @@ The datastore itself is removed in the PBS web UI (Datastore › Remove). That d
 ## Roadmap
 
 - A control panel that is always on (a fixed address with a password, for example as an app icon on a phone) - an idea, not started. Today the panel starts when you ask for it and closes itself
-- Backblaze B2 as a remote datastore (PBS S3 datastores, tech preview)
+- Offsite copy: encryption for the copy (client-side or PBS server-side encryption for sync jobs), an upload speed limit, and other S3 providers
 - Datastore prune and garbage-collection presets
 
 ---

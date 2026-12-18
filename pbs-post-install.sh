@@ -7,8 +7,9 @@
 # 
 # Thanks to Derek Seaman's Tech Blog who inspired me to make this.
 #
-# Version 1.15.0  14/12-2026
+# Version 1.16.0  18/12-2026
 # Author MorphyDK
+# License MIT
 #
 # Usage:  ./pbs-post-install.sh              interactive installer
 #         ./pbs-post-install.sh --status     health dashboard (no changes)
@@ -18,6 +19,7 @@
 #         ./pbs-post-install.sh --refresh-monitor  give existing drives the monitor script of this version
 #         ./pbs-post-install.sh --web        browser guide (the same installation in 4 steps with progress)
 #         ./pbs-post-install.sh --panel      control panel in your browser: live overview, drives menu, safe buttons
+#         ./pbs-post-install.sh --offsite    offsite copy of your backups to Backblaze B2 (add --dry-run to just look)
 #         ./pbs-post-install.sh --uninstall  remove everything this installer set up (backups on the Synology stay)
 #         ./pbs-post-install.sh --dry-run    with the installer, --add-drive, --remove-drive, --refresh-monitor or --uninstall: change nothing
 #         ./pbs-post-install.sh --motd       install / update only the login screen
@@ -25,261 +27,12 @@
 #         ./pbs-post-install.sh --motd-update  silent update of the login screen, keeps settings
 #         ./pbs-post-install.sh --help
 #
-# Changes in 1.15.0:
-#  - New: a browser control panel for day-to-day use: run it with --panel. A live overview of the
-#    server, the datastores, the services and every iSCSI drive (space, throughput, latency, monitor
-#    log), with a status pill that turns red and pulses when something needs a look. It uses the same
-#    secret link, HTTPS and time limits as the web guide and runs only fixed commands
-#  - New: buttons that always ask first: Check and repair now, TRIM now (thin LUNs), Restart PBS
-#    services, Clear the log (a copy is saved first)
-#  - New: Drives menu in the panel, like the one in pbs-menu: Drive details, Add a drive (opens the
-#    web guide in add mode), Change the CHAP login, Remove a drive (type the drive name) and Update
-#    the drive monitors. Uninstall everything stays in the shell (pbs-menu > Drives)
-#  - New: the web guide has an add mode for one more drive (no repository, upgrade, popup or login
-#    screen questions), an "Add another drive" button on its last page, and a coloured LUN list
-#    (a LUN that already is a drive on this server is marked in red, a free one in green)
-#  - Fixed: part 3 of the web guide checks the mount path BEFORE it formats anything
-#  - Fixed: Add a drive suggests the plain /mnt/synology and synology-backup first when they are free
-#  - Fixed: the web guide looks at the LUNs by itself when the chosen target is already connected,
-#    and shows the "already connected" line only once
-#  - Changed: the Drives submenu is called "Drives menu"; the start screen no longer names the guide
-#    this script was inspired by (the thanks stay in this header and in the README)
-#
-# Changes in 1.14.0:
-#  - New: a browser guide. Start the script and choose "Web guide" (or run it with --web). It prints a
-#    link with a secret code; the page asks the same questions as the terminal, can find the Synology
-#    targets and LUNs for you, shows the plan, and then installs in four parts with a button between
-#    them: 1 prepare the server, 2 connect to the Synology, 3 prepare the disk and mount it (formatting
-#    needs ERASE typed on the page), 4 monitor, datastore and login screen. Every check and every step
-#    comes from this same script, so the terminal and the web guide follow the same rules.
-#  - The installation keeps running on the server if the page or the terminal is closed; start --web
-#    again to follow it. The CHAP password is sent encrypted straight to the installer, only when it
-#    is needed, and is never written to disk or to a log.
-#  - Starting the script with no options now asks: Terminal or Web guide.
-#
-# Changes in 1.13.0:
-#  - New: --refresh-monitor (also in pbs-menu > Drives > Update the drive monitors). Drives keep the
-#    monitor text of the version that set them up. This replaces ONLY the monitor script of each
-#    drive with the one of this version (for example the honest log lines of 1.12.7). The datastore,
-#    mount, fstab line, cron line, iSCSI login and the Synology are not touched. It keeps the old
-#    script as a .bak-<date> copy, checks the new one with bash -n before swapping it in, runs the
-#    monitor once and shows the result. --dry-run only lists what would change.
-#    The update of the login screen (pbs-motd --update-installer) now tells you when a drive's
-#    monitor is older than the installer
-#
-# Changes in 1.12.7:   (found in a lab test by MrPlanB - thank you)
-#  - The installer installs cron itself, before any disk is touched. A minimal Debian has no cron,
-#    and the install stopped at step 6 ("crontab: command not found") with the LUN already
-#    formatted and mounted. Remove a drive and Uninstall also work on a server without cron
-#  - The monitor no longer logs "Successfully mounted" / "Successfully reconnected" while the NAS
-#    is off: a mount with "nofail" returns success for a missing disk, and a login command's exit
-#    code is not proof of a session. It now checks that the disk is really mounted and the session
-#    is LOGGED_IN before it writes a success line
-#
-# Changes in 1.12.6:
-#  - ShellCheck: the generated monitor script no longer has two unused variables (SC2034).
-#    No change in behaviour. Drives set up earlier keep the old text until you set them up again
-#    (harmless), or fix it with the two sed lines in the README
-#
-# Changes in 1.12.5:
-#  - The LUN list (when a target holds several LUNs) is clearer: free LUNs first, LUNs that are
-#    already a drive here marked "in use" with their datastore and mount path, what is on the
-#    others (empty / filesystem), and the last digits of the ID. --add-drive no longer exits when
-#    you pick a LUN that is already a drive: it asks you to choose again
-#
-# Changes in 1.12.4:
-#  - Remove a drive: the list now shows target, datastore and mount path, and says that only this
-#    server's side is removed (the LUN and its data on the Synology stay)
-#
-# Changes in 1.12.3:
-#  - The installer now rescans the target's session before it lists the LUNs, so a LUN you mapped
-#    on the Synology after this server logged in (typically with --add-drive) shows up by itself.
-#    Before, it only rescanned when no disk was found at all
-#
-# Changes in 1.12.2:
-#  - --dry-run now also works on a fresh server without open-iscsi / parted / xfsprogs: it skips the
-#    connection test, you type the Synology details and say what the LUN is like (new, existing
-#    backups, or erase), and you get the full plan - which starts with installing the tools
-#  - Fix: the dry run wrongly said the iSCSI tools were missing when they were installed but the
-#    iscsid service was idle (it starts on demand). It now asks iscsiadm instead
-#  - A rejected target IQN is no longer pre-filled in the next try
-#
-# Changes in 1.12.1:
-#  - The installer now refuses a mount path that already belongs to another drive (another target
-#    or a registered datastore) - before it could overwrite that drive's mount, monitor and fstab line
-#  - A datastore path that overlaps an existing datastore is refused while you answer the questions,
-#    instead of failing at the end after the disk was formatted (PBS: "nested datastores not allowed")
-#  - A manually typed target IQN is checked for the iqn./eui./naa. format right away
-#  - --dry-run plan says "save the CHAP login" for a new login and "keep" only for a stored one
-#
-# Changes in 1.12.0:
-#  - --dry-run now works with the installer, --add-drive and --remove-drive too (and --uninstall).
-#    The questions and the short connection test run as usual (the test logs in and out of the
-#    Synology and is cleaned up); then you get the plan, step by step, and nothing is changed.
-#    The iSCSI tools must already be installed; a dry run never installs anything
-#
-# Changes in 1.11.0:
-#  - New: --uninstall (also in pbs-menu > Drives > Uninstall everything). All or nothing: shows a
-#    red warning and every step first, asks you to type UNINSTALL, then removes the datastores from
-#    PBS (never the backup files), monitors, mounts, fstab lines, iSCSI logins, login screen,
-#    popup patch and the installer copy. Nothing on the Synology is touched
-#  - New: --uninstall --dry-run shows each step and changes nothing
-#
-# Changes in 1.10.4:
-#  - Removing the "No valid subscription" popup is now opt-in: the option is OFF until you tick it
-#    in step 2 of the setup. An existing popup patch from an earlier install is left as it is
-#
-# Changes in 1.10.3:
-#  - The message shown when the installer is piped no longer suggests running it straight from
-#    curl. Download, read, then run. No other change in behaviour
-#
-# Changes in 1.10.2:
-#  - ShellCheck: the "unreachable" notes in the login screen are now really silenced (the
-#    directive was placed after the first command in 1.10.1, where it did not cover the file)
-#
-# Changes in 1.10.1:
-#  - ShellCheck clean-up: one unused variable in --status removed, and the login screen tells
-#    ShellCheck that its screens are started through the pager (no more "unreachable" notes).
-#    No change in behaviour
-#
-# Changes in 1.10.0:
-#  - New: Drives submenu in pbs-menu (item 2): Drive details, Add a drive, Change the CHAP login,
-#    Remove a drive
-#  - New: --add-drive - connect one more Synology LUN with its own mount path, datastore and monitor.
-#    Only the drive questions are asked (no repository, upgrade, popup or login-screen steps)
-#  - New: --remove-drive - takes a drive away in the safe order: refuses while a task runs on its
-#    datastore, removes the datastore from PBS (the files stay on the LUN), stops the monitor,
-#    unmounts, removes the fstab line (copy kept), removes the boot-order file, and logs out of the
-#    target - but only when no other drive uses it. You must type the drive name to confirm.
-#    It never erases data and never changes anything on the Synology
-#  - Fixed: adding a drive whose name starts like an existing one (synology / synology2) could
-#    remove the other drive's cron job
-#  - Fixed: a drive set up earlier is no longer offered as a "stale record" when you add a second one
-#
-# Changes in 1.9.3:
-#  - Fixed: in pbs-menu, a long screen (LUN & connection with two drives, the health check, the
-#    monitor log, help) was cut off at the top - the first drive was missing. Long screens are now
-#    shown page by page below the frozen header (space = next, b = back, q = done)
-#
-# Changes in 1.9.2:
-#  - The menu (pbs-menu) has a new look: the logo and the status pill stay FROZEN at the top
-#    (a slim header on a small terminal), and every menu and screen scrolls below it
-#  - Drive cards at the top of the menu: a small drive icon per LUN with thin/thick, filesystem,
-#    size, a usage bar, free space and connection status
-#  - The menu items are grouped (Watch, Check, System, Other) in a grid you move through with the
-#    arrow keys; every item has a shortcut (number or letter). Badges show what needs attention:
-#    updates waiting, a new installer, PBS stopped, a drive with a problem
-#  - Fixed: items 10-12 of the old menu were shifted one space, and could not be jumped to
-#  - ShellCheck clean-up: unused variables removed, a few lines rewritten. No change in behaviour
-#
-# Changes in 1.9.1:
-#  - The reads/writes graph only uses characters that every terminal font has (· ░ ▒ ▓ █).
-#    Some fonts showed the thin block characters as empty boxes
-#
-# Changes in 1.9.0:
-#  - SELF-UPDATE. Once a day the login screen looks on GitHub (one request to api.github.com)
-#    for a newer release. When there is one it shows a sharp red "NEW VERSION" line, and one key
-#    (i at login, in the live dashboard, or pbs-menu > Installer update) installs it:
-#    download -> syntax/size/version check -> the current version is saved -> installed ->
-#    tested -> and put back automatically if anything fails. pbs-motd --rollback goes back by hand.
-#    Only the login screen and this script are replaced; iSCSI, mounts and datastores are never touched.
-#    Settings: turn the check off, or turn on automatic installation (off by default)
-#  - Live dashboard: a third login style that stays open and refreshes until you press q, with a
-#    key bar: m menu, l log, c repair, p page, h help, and u / i / r when an update, a new
-#    installer or a reboot is waiting. Also: pbs-motd --live
-#  - Live view: reads/writes per second as a small graph, plus the average latency to the NAS
-#  - The login screen scripts are replaced with an atomic rename, so an update never rewrites a
-#    file that is running
-#
-# Changes in 1.8.0:
-#  - Login screen: an UPDATE ALERT. When packages can be upgraded the dashboard shows a sharp
-#    red (blinking where the terminal supports it) "N UPDATE(S) AVAILABLE" line; kernel and core
-#    updates are marked as needing a reboot
-#  - Press u at login to install the updates (asks first, lists the packages, warns when
-#    backups are running); s snoozes the question for 24 hours. Also in pbs-menu > System updates
-#  - After an upgrade, or whenever a newer kernel is installed than the one running, a strong
-#    "REBOOT RECOMMENDED" alert with a reboot question (press r at login)
-#  - Fixed: the "updates available" count could stay old after you had upgraded. It is now
-#    refreshed by an apt hook, and at login whenever apt or dpkg changed since
-#  - Settings: the update question can be turned off (pbs-menu > Settings)
-#
-# Changes in 1.7.7:
-#  - Detects thin vs thick LUNs (the disk reports it) and says so: the installer, --status and
-#    the login screen show "LUN type". A thick LUN no longer claims "weekly TRIM gives space
-#    back" (nothing can be given back); a thin LUN with space reclamation switched off in DSM
-#    gets a warning with where to turn it on
-#
-# Changes in 1.7.6:
-#  - Formatting is much faster on big LUNs: no block-by-block discard while creating the
-#    filesystem (ext4 -E nodiscard, XFS -K). Space is given back to the Synology afterwards
-#    by a TRIM that runs in the background, and weekly
-#  - The spinner shows the real progress of mkfs ("progress 524288/13106688 (4%)")
-#
-# Changes in 1.7.5:
-#  - Timers (the "Elapsed" line, the spinner, the final "completed in") use a monotonic clock.
-#    Before, a clock correction by time sync in the middle of the install (common in VMs)
-#    made them jump by minutes or hours
-#
-# Changes in 1.7.4:
-#  - --status: a normal reconnect after a reboot no longer counts as a "problem event"
-#
-# Changes in 1.7.3:
-#  - The progress spinner shows minutes:seconds, the last line the running command printed,
-#    and a warning when it has been silent for 5 minutes (a stuck apt/dpkg is easy to spot)
-#
-# Changes in 1.7.2:
-#  - Subscription popup: now uses the "NO NAG" method of the community-scripts
-#    post-pbs-install script (apt hook /etc/apt/apt.conf.d/no-nag-script). The older patch
-#    of this installer is removed automatically
-#
-# Changes in 1.7.1:
-#  - Login screen right after a boot: it waits (max 25 s) for the Synology connection instead
-#    of showing red "not connected" lines, starts the monitor once if needed, and shows only a
-#    yellow note during the first minutes after boot
-#  - A normal reconnect after a reboot no longer counts as a "problem event"
-
-# Changes in 1.7:
-#  - NEW login screen (MOTD): when you log in to the server you get a live dashboard with the
-#    same look as the installer - server health, the Synology connection, mount, free space
-#    (read live at every login), the monitor, services, running and last finished backup tasks
-#  - NEW interactive menu (pbs-menu, or press m at login): live view, LUN details, storage,
-#    full health check, "check & repair now", monitor log, services, help, settings
-#  - NEW pbs-help: the key commands for iSCSI, storage and PBS on one page
-#  - Enterprise repository is switched off before the first apt update (fixes the 401 error)
-#
-# Changes in 1.6.1 (fixes a bug found on a real system - Synology log:
-#   "failed to login ... due to CHAP required but absent", once a minute):
-#  - Re-running the installer while the LUN was still connected could overwrite the
-#    stored CHAP username/password with EMPTY values. Stored logins are now detected and
-#    kept (or re-asked); writing an empty login is blocked with a safety stop
-#  - The monitor no longer retries a rejected login every minute: it logs the cause once,
-#    waits 15 minutes between attempts (a wrong password every minute can lock the account)
-#    and sends an alert
-#  - Leftover iSCSI records (old tests, other portals) are listed by the installer and by
-#    --status; ones that log in at boot without a valid CHAP login can be removed
-#  - New --fix-login: type the CHAP login again for an installed target, test it, remount
-#  - An existing record keeps its boot setting while the installer tests a login
-#
-# Changes in 1.6:
-#  - Survives a Synology reboot/update: the iSCSI "replacement timeout" is raised
-#    from 2 to 10 minutes, so the filesystem does not see I/O errors meanwhile
-#  - Smarter monitor: write test, read-only / hung-storage detection and an
-#    automatic repair (unmount > logout > login > mount) with a cooldown,
-#    optional alerts (ntfy / webhook / email) and log rotation
-#  - PBS now starts after the iSCSI mount (systemd drop-in; never blocks the web UI)
-#  - LUN picker: a target with several LUNs shows a list instead of silently
-#    using the first one; the chosen LUN is re-matched by WWN during the install
-#  - New --status dashboard: session, mount, space, write test, TRIM, datastore,
-#    monitor log. Exit code 1 if something is wrong (usable from cron / scripts)
-#
-# Changes in 1.5:
-#  - Re-running on an already mounted LUN now corrects an outdated /etc/fstab line
-#  - The iSCSI monitor uses timeouts, so a hanging login/mount can't block it
+# What changed in each version: https://github.com/MorphyDK/pbs-synology-iscsi/releases
 
 set -eE
 export LC_ALL=C.UTF-8
 
-VERSION="1.15.0"
+VERSION="1.16.0"
 LOG_FILE="/var/log/pbs-post-install.log"
 FS_LABEL="pbs-data"
 FOUR_TIB=4398046511104
@@ -4271,6 +4024,7 @@ screen_drives() {   # the Drives submenu: details, add, CHAP login, remove
             "Change the CHAP login|Type the username/password again (Synology log: CHAP required but absent)" \
             "Remove a drive|Disconnect a LUN from this server and remove its datastore from PBS" \
             "Update the drive monitors|Give existing drives the monitor script of this version (only that file changes)" \
+            "Offsite copy (Backblaze B2)|Keep a second copy of your backups in a Backblaze bucket (set up, status, copy now, remove)" \
             "Uninstall everything|Remove all drives, the login screen and the installer (backups on the Synology stay)" \
             "Back"
         case "$c" in
@@ -4279,7 +4033,8 @@ screen_drives() {   # the Drives submenu: details, add, CHAP login, remove
             2) drive_tool --fix-login; return 0 ;;
             3) drive_tool --remove-drive; return 0 ;;
             4) drive_tool --refresh-monitor; return 0 ;;
-            5) drive_tool --uninstall; return 0 ;;
+            5) drive_tool --offsite; return 0 ;;
+            6) drive_tool --uninstall; return 0 ;;
             *) return 0 ;;
         esac
     done
@@ -8274,6 +8029,12 @@ START = time.time()
 STATE = {"last": time.time(), "bad": 0, "secure": False}
 MON_LOG = "/var/log/iscsi-monitor.log"
 SERVICES = ["proxmox-backup", "proxmox-backup-proxy", "iscsid", "cron", "fstrim.timer"]
+OFF_DIR, PBM, DS_CFG = "/var/lib/pbs-post-install/offsite", "proxmox-backup-manager", "/etc/proxmox-backup/datastore.cfg"
+if os.environ.get("PBS_PANEL_TEST"):          # the tests point these at fake folders
+    OFF_DIR, PBM, DS_CFG = os.environ["PBS_PANEL_TEST_OFF"], os.environ["PBS_PANEL_TEST_PBM"], os.environ["PBS_PANEL_TEST_DS"]
+APT_SRC = ["/etc/apt/sources.list", "/etc/apt/sources.list.d"]
+if os.environ.get("PBS_PANEL_TEST"):
+    APT_SRC = [x for x in os.environ.get("PBS_PANEL_TEST_APT", "").split(":") if x]
 PROBLEM_RE = re.compile(r"Failed|failed|Repairing|read-only|no answer|state is|REJECTED")
 
 
@@ -8474,6 +8235,165 @@ def services():
     return [{"name": n, "active": sh("systemctl", "is-active", n)[1].strip() == "active"} for n in SERVICES]
 
 
+OFFC = {"t": 0.0, "data": [], "busy": False, "cache": {}}
+OFF_LOCK = threading.Lock()
+
+
+def offsite_refresh():
+    try:
+        r = subprocess.run(["bash", SCRIPT, "--web-offsite-status"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=40, text=True)
+        data = json.loads(r.stdout or "[]")
+        if not isinstance(data, list):
+            data = []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        data = []
+    cache = {}
+    try:
+        r = subprocess.run(["bash", SCRIPT, "--web-offsite-cache"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=20, text=True)
+        c = json.loads(r.stdout or "{}")
+        if isinstance(c, dict):
+            cache = c
+    except (OSError, subprocess.SubprocessError, ValueError):
+        cache = {}
+    with OFF_LOCK:
+        OFFC.update(t=time.time(), data=data, busy=False, cache=cache)
+
+
+def offsite_get():
+    """The offsite copies and their state. Refreshed in the background at most every 30 seconds, so the page never waits for PBS."""
+    with OFF_LOCK:
+        if not OFFC["busy"] and time.time() - OFFC["t"] > 30:
+            OFFC["busy"] = True
+            threading.Thread(target=offsite_refresh, daemon=True).start()
+        return list(OFFC["data"])
+
+
+def offsite_cache_get():
+    with OFF_LOCK:
+        return dict(OFFC["cache"])
+
+
+def apt_sources_state():
+    """Which Proxmox package sources for PBS are switched on: (free, enterprise). Reads the APT files only."""
+    texts = []
+    for base in APT_SRC:
+        if os.path.isdir(base):
+            for fn in sorted(os.listdir(base)):
+                if fn.endswith((".list", ".sources")):
+                    texts.append(read(os.path.join(base, fn)))
+        else:
+            texts.append(read(base))
+    free = ent = False
+    for t in texts:
+        for st in re.split(r"\n\s*\n", t):
+            if re.search(r"^Enabled:\s*(no|false)\s*$", st, re.M | re.I):
+                continue
+            uris = " ".join(re.findall(r"^URIs:\s*(.*)$", st, re.M) + re.findall(r"^deb\s+(.*)$", st, re.M))
+            free = free or "download.proxmox.com/debian/pbs" in uris
+            ent = ent or "enterprise.proxmox.com/debian/pbs" in uris
+    return free, ent
+
+
+def local_stores():
+    """Names of the datastores that are not S3 (only those can be copied)."""
+    names, cur, s3 = [], None, set()
+    try:
+        for ln in open(DS_CFG):
+            m = re.match(r"datastore:\s*(\S+)", ln)
+            if m:
+                cur = m.group(1)
+                names.append(cur)
+            elif cur and re.match(r"\s+backend\s", ln):
+                s3.add(cur)
+    except OSError:
+        pass
+    return [n for n in names if n not in s3]
+
+
+OFF_RE = {
+    "name": (r"[a-z][a-z0-9-]{3,19}", "The name must be 4-20 characters: lowercase letters, digits and -, starting with a letter."),
+    "bucket": (r"[a-z0-9][a-z0-9-]{4,48}[a-z0-9]", "The bucket name is not accepted: use only small letters (a-z), digits and -, 6-50 characters (PBS refuses capital letters)."),
+    "host": (r"s3\.[a-z0-9-]+\.backblazeb2\.com", "The endpoint must look like s3.eu-central-003.backblazeb2.com."),
+    "keyid": (r"[A-Za-z0-9]{8,40}", "The key ID looks wrong (letters and digits only)."),
+    "appkey": (r"[A-Za-z0-9/+=_.-]{16,80}", "The application key looks wrong."),
+    "source": (r"[A-Za-z0-9_][A-Za-z0-9._-]{2,63}", "Pick the datastore to copy."),
+    "cache": (r"/[A-Za-z0-9._/-]{1,200}", "The cache folder must be a plain absolute path."),
+    "schedule": (r"(?:[01]?[0-9]|2[0-3]):[0-5][0-9]|hourly|[0-9]{1,2}/[0-9]{1,2}:[0-5][0-9]", "The copy time must look like 02:30, or be hourly, or 0/2:00 (every 2 hours)."),
+    "gc": (r"[A-Za-z0-9*:/,. -]{1,60}", "The clean-up schedule has characters that are not allowed."),
+    "keep": (r"[0-9]{1,3}", "The keep numbers must be whole numbers of 1 or more."),
+}
+
+
+def check_offsite(f):
+    """Validates the setup form. Returns the cleaned dict, or raises ValueError with a plain reason."""
+    if not isinstance(f, dict):
+        raise ValueError("No form was sent.")
+    out = {}
+    for key, fld in (("name", "name"), ("bucket", "bucket"), ("host", "host"), ("keyid", "keyid"), ("appkey", "appkey"),
+                     ("cache", "cache"), ("schedule", "schedule"), ("gc", "gc")):
+        v = str(f.get(key, ""))
+        if not re.fullmatch(OFF_RE[fld][0], v) or (key == "cache" and ".." in v):
+            raise ValueError(OFF_RE[fld][1])
+        out[key] = v
+    if re.fullmatch(r"[0-9]:[0-5][0-9]", out["schedule"]):
+        out["schedule"] = "0" + out["schedule"]
+    cm = str(f.get("cache_max", ""))
+    if cm and (not re.fullmatch(r"[0-9]{1,3}", cm) or int(cm) < 1):
+        raise ValueError("The cache size limit must be a whole number of GiB (like 20).")
+    out["cache_max"] = cm
+    if out["bucket"].startswith("b2-"):
+        raise ValueError(OFF_RE["bucket"][1])
+    out["mode"] = str(f.get("mode", ""))
+    if out["mode"] not in ("copy", "direct"):
+        raise ValueError("Choose copy or direct.")
+    out["source"] = str(f.get("source", ""))
+    if out["mode"] == "copy" and (not re.fullmatch(OFF_RE["source"][0], out["source"]) or out["source"] not in local_stores()):
+        raise ValueError("Pick the datastore to copy.")
+    for k in ("keep_daily", "keep_weekly", "keep_monthly"):
+        v = str(f.get(k, ""))
+        if not re.fullmatch(OFF_RE["keep"][0], v) or int(v) < 1:
+            raise ValueError(OFF_RE["keep"][1])
+        out[k] = v
+    out["verify"] = str(f.get("verify", "monthly"))
+    if out["verify"] not in ("monthly", "weekly", "off"):
+        raise ValueError("Choose monthly, weekly or off for the check of the copy.")
+    out["start"] = "1" if (f.get("start") is True and out["mode"] == "copy") else "0"      # only a copy has a first copy to start
+    return out
+
+
+def check_offsite_settings(name, f, mode):
+    """Validates the 'change settings' form. Returns the cleaned dict, or raises ValueError with a plain reason."""
+    if not isinstance(f, dict):
+        raise ValueError("No form was sent.")
+    out = {"name": name}
+    for k in ("keep_daily", "keep_weekly", "keep_monthly"):
+        v = str(f.get(k, ""))
+        if not re.fullmatch(OFF_RE["keep"][0], v) or int(v) < 1:
+            raise ValueError(OFF_RE["keep"][1])
+        out[k] = v
+    gc = str(f.get("gc", ""))
+    if not re.fullmatch(OFF_RE["gc"][0], gc):
+        raise ValueError(OFF_RE["gc"][1])
+    out["gc"] = gc
+    out["verify"] = str(f.get("verify", ""))
+    if out["verify"] not in ("monthly", "weekly", "off"):
+        raise ValueError("Choose monthly, weekly or off for the verify.")
+    sch = str(f.get("schedule", ""))
+    if mode == "copy":
+        if not re.fullmatch(OFF_RE["schedule"][0], sch):
+            raise ValueError(OFF_RE["schedule"][1])
+        if re.fullmatch(r"[0-9]:[0-5][0-9]", sch):
+            sch = "0" + sch
+        out["schedule"] = sch
+    return out
+
+
+def offsite_names():
+    return [o["name"] for o in offsite_get()]
+
+
 ADD = {"proc": None, "url": "", "file": ""}
 ADD_LOCK = threading.Lock()
 
@@ -8543,6 +8463,20 @@ def plan_action(action, drive, confirm_name=""):
         return "Restart the PBS services", [["systemctl", "restart", "proxmox-backup", "proxmox-backup-proxy"]]
     if action == "refresh_monitors":
         return "Update the drive monitors", [["bash", SCRIPT, "--web-refresh-monitor"]]
+    if action in ("offsite_sync", "offsite_remove", "offsite_verify", "offsite_settings"):
+        if not re.fullmatch(r"[a-z][a-z0-9-]{3,19}", drive or "") or drive not in offsite_names():
+            raise ValueError("Unknown offsite copy.")
+        if action == "offsite_sync":
+            return "Offsite copy: copy %s now" % drive, [["bash", SCRIPT, "--web-offsite-sync", drive]]
+        if action == "offsite_verify":
+            return "Offsite copy: verify %s now" % drive, [["bash", SCRIPT, "--web-offsite-verify", drive]]
+        if action == "offsite_settings":
+            return "Change the settings of %s" % drive, [["bash", SCRIPT, "--web-offsite-settings"]]
+        if confirm_name != drive:
+            raise ValueError("The name was not typed correctly.")
+        return "Remove the offsite copy %s" % drive, [["bash", SCRIPT, "--web-offsite-remove", drive, "delcache"]]
+    if action == "offsite_setup":
+        return "Set up the offsite copy", [["bash", SCRIPT, "--web-offsite-setup"]]
     d = drive_by_name(drive)
     if d is None:
         raise ValueError("Unknown drive.")
@@ -8597,6 +8531,8 @@ def run_job(label, cmds, stdin_text=None, hide=()):
         JOB.update(running=False, rc=rc, out="\n".join(x for x in out if x)[-4000:], ended=time.time())
     with CACHE_LOCK:
         CACHE["t"] = 0.0
+    with OFF_LOCK:
+        OFFC["t"] = 0.0                  # an offsite action may have changed things: look again soon
 
 
 def check_login(user, password):
@@ -8609,9 +8545,22 @@ def check_login(user, password):
             raise ValueError("The CHAP %s may only contain letters, digits and symbols - no spaces." % what)
 
 
-def start_action(action, drive, confirm_name="", user="", password=""):
+def start_action(action, drive, confirm_name="", user="", password="", form=None):
     label, cmds = plan_action(action, drive, confirm_name)
     stdin_text, hide = None, ()
+    if action == "offsite_setup":
+        f = check_offsite(form)
+        if f["name"] in offsite_names():
+            raise ValueError("An offsite copy with this name is already set up.")
+        stdin_text = "".join("%s=%s\n" % (k.upper(), v) for k, v in f.items()) + "END=1\n"     # to the runner on stdin only
+        hide = (f["appkey"], f["keyid"])
+    if action == "offsite_settings":
+        mode = ""
+        for o in offsite_get():
+            if o.get("name") == drive:
+                mode = o.get("mode", "")
+        f = check_offsite_settings(drive, form, mode)
+        stdin_text = "".join("%s=%s\n" % (k.upper(), v) for k, v in f.items()) + "END=1\n"
     if action == "chap":
         check_login(user, password)
         stdin_text = user + "\n" + password + "\n"     # to the runner on stdin only
@@ -8634,7 +8583,8 @@ def collect():
             return CACHE["data"]
         dr, events_n, problems_n, tail = drives()
         data = {"time": time.time(), "host": host_info(), "drives": dr, "datastores": datastores(dr),
-                "services": services(), "events": problems_n, "log_tail": tail}
+                "services": services(), "events": problems_n, "log_tail": tail,
+                "offsite": offsite_get(), "offsite_cache": offsite_cache_get(), "local_stores": local_stores()}
         bad, warn = [], []
         for d in dr:
             if d["session"] != "LOGGED_IN":
@@ -8654,6 +8604,17 @@ def collect():
                 bad.append("%s is not running" % sv["name"])
             if sv["name"] == "fstrim.timer" and thin and not sv["active"]:
                 warn.append("the weekly TRIM timer is off - deleted backups will not be given back to the Synology")
+        for o in data["offsite"]:
+            lt, now = o.get("last", {}), time.time()
+            if not o.get("datastore_present", True):
+                bad.append("offsite copy %s: its datastore is missing in PBS" % o["name"])
+            elif lt.get("state") == "failed":
+                warn.append("offsite copy %s: the last %s failed (%s)" % (o["name"], o.get("last_what", "copy"), (lt.get("status") or "")[:80]))
+            elif o.get("mode") == "copy" and lt.get("state") == "ok" and lt.get("ended") and now - lt["ended"] > 2 * 86400:
+                warn.append("offsite copy %s: no successful copy for more than 2 days" % o["name"])
+        free_src, ent_src = apt_sources_state()
+        if not free_src and not ent_src:
+            warn.append("no Proxmox update source is switched on, so PBS cannot be updated - run the installer's \"Prepare the server\" step (no-subscription repository)")
         if problems_n:
             warn.append("%d problem event(s) in the monitor log, last 24 hours" % problems_n)
         data["health"] = {"level": "bad" if bad else ("warn" if warn else "good"), "bad": bad, "warn": warn}
@@ -8709,7 +8670,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, json.dumps({"error": "bad request"}))
         try:
             n = int(self.headers.get("Content-Length") or 0)
-            if n > 1024:
+            if n > 2048:
                 return self._send(413, json.dumps({"error": "too large"}))
             body = json.loads(self.rfile.read(n) or b"{}")
             if rest == "api/status":
@@ -8731,11 +8692,11 @@ class Handler(BaseHTTPRequestHandler):
             if rest == "api/action":
                 if body.get("confirm") is not True:
                     return self._send(400, json.dumps({"error": "Not confirmed."}))
-                if str(body.get("action", "")) == "chap" and not STATE.get("secure") and self.client_address[0] != "127.0.0.1":
-                    return self._send(409, json.dumps({"error": "A password is only accepted over HTTPS. This page is plain HTTP."}))
+                if str(body.get("action", "")) in ("chap", "offsite_setup") and not STATE.get("secure") and self.client_address[0] != "127.0.0.1":
+                    return self._send(409, json.dumps({"error": "A password or key is only accepted over HTTPS. This page is plain HTTP."}))
                 try:
                     label = start_action(str(body.get("action", ""))[:20], str(body.get("drive", ""))[:60], str(body.get("name", ""))[:60],
-                                         str(body.get("user", ""))[:200], str(body.get("password", ""))[:200])
+                                         str(body.get("user", ""))[:200], str(body.get("password", ""))[:200], body.get("form"))
                 except ValueError as e:
                     return self._send(409, json.dumps({"error": str(e)}))
                 STATE["last"] = time.time()
@@ -8879,9 +8840,17 @@ h3{font-size:16px;margin:0;color:#fff}
 .mrow{display:block;width:100%;text-align:left;margin:0 0 8px;white-space:normal}
 .mrow .small{display:block;margin-top:3px;font-weight:400}
 .ask select.typed{width:min(520px,100%)}
+.ask details{margin:8px 0 12px;border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+.ask summary{cursor:pointer;color:var(--cy);font-weight:600}
+.ask .lbl{display:block;margin:8px 0 3px;font-size:13px;color:var(--dim)}
+.ask .typed.wide{width:min(520px,100%)}
 .ask.danger{border:2px solid var(--re);background:#1a0b0b;animation:dangerline 1.4s ease-in-out infinite}
 @keyframes dangerline{0%,100%{box-shadow:0 0 0 0 rgba(255,92,87,0);border-color:#ff5c57}50%{box-shadow:0 0 22px 2px rgba(255,92,87,.55);border-color:#7a2a28}}
 .ask .warnline{color:#ff8a86;font-weight:600;border-left:3px solid var(--re);padding-left:10px}
+.ask [hidden]{display:none !important}
+.ask .noteline{color:var(--ye);font-weight:600;border-left:3px solid var(--ye);padding-left:10px}
+.ask .chk{display:block;margin-top:12px}
+.ask .pick{margin:0 6px 8px 0}
 .ask .row{display:flex;gap:8px;flex-wrap:wrap}
 .btn.go{border-color:var(--gr);color:var(--gr)}
 .typed{background:#05080c;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:14px ui-monospace,Menlo,monospace;margin:0 0 10px;width:min(360px,100%)}
@@ -8931,7 +8900,7 @@ const $ = (s) => document.querySelector(s);
 const BASE = location.pathname.replace(/\/+$/, "");
 const HIST = {};            // drive name -> {r:[], w:[], l:[]}
 const MAXPTS = 100;
-let FAILS = 0, TIMER = null, ADDBASE = null, NDRIVES = 0, LASTDRIVES = [];
+let FAILS = 0, TIMER = null, ADDBASE = null, NDRIVES = 0, LASTDRIVES = [], LASTDATA = null;
 
 function h(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
 function svg(tag, attrs) { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; }
@@ -8939,6 +8908,7 @@ function bytes(n) { const u = ["B", "KB", "MB", "GB", "TB", "PB"]; let i = 0; n 
 function rate(n) { return bytes(n) + "/s"; }
 function dur(s) { s = Math.floor(s); const d = Math.floor(s / 86400), hh = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return (d ? d + "d " : "") + (d || hh ? hh + "h " : "") + m + "m"; }
 function ago(s) { s = Math.floor(s); return s < 90 ? s + "s ago" : Math.floor(s / 60) + " min ago"; }
+function agoLong(s) { s = Math.floor(s); return s < 90 ? s + " s ago" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 172800 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " days ago"; }
 function pct(a, b) { return b > 0 ? Math.round(100 * a / b) : 0; }
 function level(p) { return p >= 92 ? "bad" : p >= 85 ? "warn" : ""; }
 function meter(label, used, total, text) {
@@ -9117,6 +9087,200 @@ function askChap() {
   row.append(yes, no); a.append(row); box.append(a); u.focus();
 }
 
+
+const OFF_RE = {bucket: /^[a-z0-9][a-z0-9-]{4,48}[a-z0-9]$/, host: /^s3\.[a-z0-9-]+\.backblazeb2\.com$/, keyid: /^[A-Za-z0-9]{8,40}$/, appkey: /^[A-Za-z0-9\/+=_.-]{16,80}$/};
+function offOk(v) { return v.bucket && OFF_RE.bucket.test(v.bucket) && v.bucket.indexOf("b2-") !== 0 && OFF_RE.host.test(v.host) && OFF_RE.keyid.test(v.keyid) && OFF_RE.appkey.test(v.appkey); }
+function askOffsite(tries) {
+  tries = typeof tries === "number" ? tries : 0;
+  const loaded = data0().offsite_cache && typeof data0().offsite_cache.default_free === "number";
+  if (!loaded && tries < 10) {    // the disk space of this server has not arrived yet: wait a moment, so the cache advice is right from the start
+    const w = dlg(), wa = h("div", "ask"); wa.append(h("p", "small", "Reading the disk space on this server...")); w.append(wa);
+    setTimeout(() => { if ($("#ask").firstChild === wa) askOffsite(tries + 1); }, 700);
+    return;
+  }
+  const box = dlg(), a = h("div", "ask");
+  const secure = location.protocol === "https:" || location.hostname === "127.0.0.1";
+  a.append(h("p", "", "Set up an offsite copy (Backblaze B2)"));
+  if (!secure) a.append(h("p", "warnline", "⚠ This page is plain HTTP, so a key is not accepted here."));
+  const oc = data0().offsite_cache || {};
+  const pbsv = ((data0().host || {}).pbs || "").match(/^(\d+)\.(\d+)/);
+  if (oc.pbs_old === true || (pbsv && (+pbsv[1] < 4 || (+pbsv[1] === 4 && +pbsv[2] < 2)))) a.append(h("p", "noteline", "This server runs PBS " + (oc.pbs || (data0().host || {}).pbs || "") + ". S3 storage is officially supported from PBS 4.2; in older versions it is only a technology preview. Updating PBS first is recommended."));
+  a.append(h("p", "small", "In Backblaze first (one time): 1. make a private bucket (B2 Cloud Storage > Buckets). 2. In the bucket's Lifecycle Settings choose Keep only the last version (newer screens: Keep only the latest version of each object); otherwise deleted data stays hidden in the bucket and keeps costing storage. 3. Make an Application Key (Application Keys > Add) with Read and Write for this one bucket only, and tick Allow List All Bucket Names (Backblaze says S3 needs it for listing; the setup worked with it ticked in our test). Write down the keyID, the applicationKey (shown once) and the bucket's Endpoint."));
+  a.append(h("p", "small", "Free disk space on this server: PBS needs a temporary working area (the cache) on this server's disk and recommends " + (oc.rec || 64) + "-128 GiB free for it, on top of the system. Rule of thumb for the PBS VM: a system disk of 100-150 GB, or a second disk for the cache. The setup also limits the cache to half of the free space (at most 128 GiB), so it can never fill the disk."));
+  const lowDisk = typeof oc.default_free === "number" && oc.default_free < (oc.rec || 64);
+  if (lowDisk) a.append(h("p", oc.default_free < (oc.min || 16) ? "warnline" : "noteline", "Only " + oc.default_free + " GiB is free on the disk of this server for the cache (PBS recommends " + (oc.rec || 64) + "-128 GiB). Open Advanced to choose another disk, or enlarge the VM disk first."));
+  const mk = (type, ph, cls) => { const i = h("input", "typed " + (cls || "")); i.type = type; i.placeholder = ph; i.autocomplete = type === "password" ? "new-password" : "off"; i.spellcheck = false; return i; };
+  const lab = (t) => h("span", "lbl", t);
+  const bucket = mk("text", "my-pbs-offsite"), host = mk("text", "s3.eu-central-003.backblazeb2.com", "wide"), keyid = mk("text", "keyID"), appkey = mk("password", "applicationKey", "wide");
+  a.append(lab("Bucket name"), bucket, lab("Endpoint (copy it from the bucket details)"), host, lab("keyID"), keyid, lab("applicationKey (hidden, never shown or logged)"), appkey);
+  const dt = h("details"); dt.append(h("summary", "", "Advanced (the defaults are fine for most)"));
+  const sel = (opts) => { const e = h("select", "typed"); opts.forEach(([v, t]) => { const o = h("option", "", t); o.value = v; e.append(o); }); return e; };
+  const stores = data0().local_stores || [];
+  const mode = sel([["copy", "Keep a backup of an existing datastore in the cloud (recommended)"], ["direct", "Create an offsite datastore in Backblaze"]]);
+  const source = sel(stores.map((n) => [n, n]));
+  const usedNames = (data0().offsite || []).map((o) => o.name);
+  const autoName = () => { if (!usedNames.includes("b2-offsite")) return "b2-offsite"; const b = ("b2-" + (mode.value === "copy" ? (source.value || "offsite") : "offsite")).toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-+$/, "").slice(0, 17); let n = b, i = 1; while (usedNames.includes(n) && i < 50) { i += 1; n = b + "-" + i; } return n; };
+  let nameEdited = false;
+  const name = mk("text", "b2-offsite"); name.value = autoName();
+  const cache = mk("text", "/var/lib/pbs-s3-cache/b2-offsite", "wide"); cache.value = "/var/lib/pbs-s3-cache/b2-offsite";
+  let cbase = "/var/lib/pbs-s3-cache/", cfree = typeof oc.default_free === "number" ? oc.default_free : null;
+  cache.value = cbase + name.value;
+  const chint = h("p", "small"), picks = h("div");
+  const cmax = mk("text", "automatic"); let cmaxEdited = false;
+  const cmaxHint = h("p", "small");
+  (oc.choices || []).forEach((c) => {
+    const b = h("button", "btn pick", "Use " + c.path.replace(/[^/]+$/, "") + " (" + c.free + " GiB free)");
+    b.type = "button";
+    b.onclick = () => { cbase = c.path.replace(/[^/]+$/, ""); cfree = c.free; cache.value = cbase + name.value; upd(); };
+    picks.append(b);
+  });
+  const sched = sel([["night", "Every night at the time below"], ["0/2:00", "Every 2 hours"], ["hourly", "Every hour"]]);
+  const timeIn = mk("text", "02:00"); timeIn.value = "02:00";
+  const timeOk = () => sched.value !== "night" || /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/.test(timeIn.value.trim());
+  const copyTime = () => { if (sched.value !== "night") return sched.value; const t = timeIn.value.trim(); return /^[0-9]:/.test(t) ? "0" + t : t; };
+  const ver = sel([["monthly", "Monthly (free: inside Backblaze's free download)"], ["weekly", "Weekly (about 4x the copy downloaded per month)"], ["off", "Never (not recommended)"]]);
+  const vhint = h("p", "small");
+  const kd = mk("text", "14"), kw = mk("text", "8"), km = mk("text", "6"); kd.value = "14"; kw.value = "8"; km.value = "6";
+  const gc = mk("text", "sat 05:00"); gc.value = "sat 05:00";
+  const start = h("input"); start.type = "checkbox";
+  const startl = h("label", "small chk"); startl.append(start, document.createTextNode(" Start the first copy right now (otherwise at the schedule)"));
+  const lsrc = lab("Datastore to copy"), lsch = lab("When should the copy run? (time like 02:30)");
+  dt.append(lab("Copy or direct"), mode, lsrc, source, lab("Name"), name, lab("Cache folder (needs 64+ GiB free, not inside a datastore)"), cache, chint, picks,
+            lab("Largest size of the cache in GiB (PBS removes the oldest cached data when it is full)"), cmax, cmaxHint,
+            lsch, sched, timeIn, lab("Check of the copy in the bucket"), ver, vhint, lab("Keep daily / weekly / monthly"), kd, kw, km, lab("Clean-up (garbage collection) schedule"), gc, startl);
+  if (lowDisk) dt.open = true;
+  a.append(dt);
+  const hint = h("p", "small"), sumline = h("p", "small");
+  const row = h("div", "row"), yes = h("button", "btn go", "Set up"), no = closeBtn("Back", askMenuOff);
+  const upd = () => {
+    const direct = mode.value === "direct";
+    const bk = bucket.value.trim() || "your bucket";
+    sumline.textContent = direct ? "What will happen: a new datastore " + name.value + " is created in " + bk + ". Proxmox VE can then back up to it directly (you add it as a storage in Proxmox VE yourself). Your other datastores are not touched."
+      : "What will happen: " + (sched.value === "night" ? "every night at " + copyTime() : sched.value === "hourly" ? "every hour" : "every 2 hours") + ", new backups from " + (source.value || "your datastore") + " are sent to " + bk + ". Nothing on " + (source.value || "your datastore") + " is changed.";
+    source.disabled = direct; sched.disabled = direct; timeIn.disabled = direct;
+    startl.hidden = direct; if (direct) start.checked = false;   // only a copy has a first copy to start
+    lsrc.hidden = direct; source.hidden = direct; lsch.hidden = direct; sched.hidden = direct; timeIn.hidden = direct || sched.value !== "night";   // direct mode has no copy job
+    const ds = (data0().datastores || []).find((x) => x.name === source.value);
+    const gb = ds ? ds.used / 1e9 : 0;
+    vhint.textContent = ver.value === "weekly" ? "A weekly check downloads about 4 times the copy per month. Backblaze gives 3 times free, so you pay roughly " + (gb ? ("USD " + (gb * 0.01).toFixed(1) + " extra per month for " + Math.round(gb) + " GB") : "0.01 USD per extra GB") + ". Monthly stays inside the free part."
+      : ver.value === "off" ? "No automatic check. An unchecked copy is only a hope - test a restore now and then." : "A monthly check downloads about the size of the copy once a month, which is inside the free download.";
+    const v = {bucket: bucket.value.trim(), host: host.value.trim().replace(/^https:\/\//, "").replace(/\/+$/, ""), keyid: keyid.value.trim(), appkey: appkey.value.trim()};
+    const onDefault = cache.value.indexOf("/var/lib/pbs-s3-cache/") === 0;
+    const cf = onDefault ? (typeof oc.default_free === "number" ? oc.default_free : null) : cfree;
+    const tooSmall = cf !== null && cf < (oc.min || 16);
+    const cfk = cache.value.indexOf(cbase) === 0 ? cf : null;   // free space is only known for the default folder or a disk picked above
+    if (!cmaxEdited) cmax.value = cfk !== null ? String(Math.min(128, Math.max(4, Math.floor(cfk / 2)))) : "";   // unknown free space: empty = chosen by the script
+    const cmv = cmax.value.trim(), cmNum = /^[0-9]{1,3}$/.test(cmv) && +cmv >= 1, cmOk = cmv === "" || (cmNum && (cfk === null || tooSmall || +cmv <= cfk));
+    cmaxHint.textContent = cmv === "" ? "Left empty: chosen for you when you press Set up, half of the free space where the cache goes (4-128 GiB). The cache never grows beyond it, so it cannot fill the disk of this server."
+      : !cmNum ? "The cache size limit must be a whole number of GiB (like 20), or empty for automatic." : (cfk !== null && !tooSmall && +cmv > cfk) ? "That is more than the " + cfk + " GiB free there. Choose a smaller limit."
+      : "The cache never grows beyond this, so it cannot fill the disk of this server. Chosen for you: half of the free space (4-128 GiB).";
+    chint.textContent = cf === null ? "" : (cf + " GiB free there. " + (cf < (oc.min || 16) ? "At least " + (oc.min || 16) + " GiB is needed - choose another disk or enlarge the VM disk." : cf < (oc.rec || 64) ? "PBS recommends " + (oc.rec || 64) + "-128 GiB; with less, more data is fetched from Backblaze again, which can cost download volume." : "That is enough."));
+    yes.disabled = !secure || !offOk(v) || tooSmall || !cmOk || (mode.value === "copy" && !source.value) || (!direct && !timeOk());
+    hint.textContent = bucket.value && (!OFF_RE.bucket.test(bucket.value.trim()) || bucket.value.trim().indexOf("b2-") === 0) ? "The bucket name must use only small letters (a-z), digits and -, 6-50 characters, not starting with b2-."
+      : host.value && !OFF_RE.host.test(v.host) ? "The endpoint should look like s3.eu-central-003.backblazeb2.com."
+      : appkey.value && !OFF_RE.appkey.test(v.appkey) ? "The application key looks wrong."
+      : (!direct && !timeOk()) ? "The time must look like 02:30 (hours:minutes, 00:00 to 23:59)." : (mode.value === "copy" && !source.value ? "This server has no local datastore to copy. Choose Direct under Advanced." : "");
+  };
+  name.oninput = () => { nameEdited = true; cache.value = cbase + name.value; upd(); };
+  const reName = () => { if (!nameEdited) { name.value = autoName(); cache.value = cbase + name.value; } };
+  source.addEventListener("change", reName); mode.addEventListener("change", reName);
+  cache.oninput = upd;
+  [bucket, host, keyid, appkey, mode, source, ver, sched, timeIn].forEach((e) => { e.oninput = upd; e.onchange = upd; });
+  cmax.oninput = () => { cmaxEdited = true; upd(); };
+  upd();
+  yes.onclick = async () => {
+    yes.disabled = true;
+    const form = {name: name.value.trim(), mode: mode.value, bucket: bucket.value.trim(), host: host.value.trim().replace(/^https:\/\//, "").replace(/\/+$/, ""), keyid: keyid.value.trim(), appkey: appkey.value.trim(),
+      source: source.value, cache: cache.value.trim(), cache_max: cmax.value.trim(), schedule: mode.value === "direct" ? "02:00" : copyTime(), gc: gc.value.trim(), verify: ver.value, keep_daily: kd.value.trim(), keep_weekly: kw.value.trim(), keep_monthly: km.value.trim(), start: mode.value === "copy" && start.checked};
+    const body = JSON.stringify({action: "offsite_setup", drive: "", confirm: true, form: form});
+    appkey.value = keyid.value = "";
+    try {
+      const r = await fetch(BASE + "/api/action", {method: "POST", headers: {"X-PBS-Panel": "1", "Content-Type": "application/json"}, body: body});
+      const j = await r.json();
+      box.replaceChildren();
+      if (!r.ok) { const e = h("div", "job fail"); e.append(h("div", "", "Not done: " + (j.error || r.status))); box.append(e); }
+      else tick();
+    } catch (e) { box.replaceChildren(); }
+  };
+  row.append(yes, no); a.append(sumline, hint, row); box.append(a); bucket.focus(); upd();
+}
+function askSettings(o) {
+  const box = dlg(), a = h("div", "ask");
+  a.append(h("p", "", "Change the settings of " + o.name));
+  a.append(h("p", "small", "Prune decides how long backups are kept in the bucket. The cache folder, its size limit, the bucket and the key stay as they are."));
+  const mk = (ph) => { const i = h("input", "typed"); i.type = "text"; i.placeholder = ph; i.autocomplete = "off"; i.spellcheck = false; return i; };
+  const lab = (t) => h("span", "lbl", t);
+  const sel = (opts) => { const e = h("select", "typed"); opts.forEach(([v, t]) => { const x = h("option", "", t); x.value = v; e.append(x); }); return e; };
+  const k = (o.keep || "14/8/6").split("/");
+  const kd = mk("14"), kw = mk("8"), km = mk("6"); kd.value = k[0] || "14"; kw.value = k[1] || "8"; km.value = k[2] || "6";
+  const gc = mk("sat 05:00"); gc.value = o.gc || "sat 05:00";
+  const ver = sel([["monthly", "Monthly (free: inside Backblaze's free download)"], ["weekly", "Weekly (about 4x the copy downloaded per month)"], ["off", "Never (not recommended)"]]);
+  ver.value = o.verify || "monthly";
+  const sched = sel([["night", "Every night at the time below"], ["0/2:00", "Every 2 hours"], ["hourly", "Every hour"]]);
+  const timeIn = mk("02:00");
+  const cur = o.schedule || "02:00";
+  if (cur === "hourly" || cur === "0/2:00") sched.value = cur; else { sched.value = "night"; timeIn.value = cur; }
+  if (!timeIn.value) timeIn.value = "02:00";
+  const isCopy = o.mode === "copy";
+  const timeOk = () => !isCopy || sched.value !== "night" || /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/.test(timeIn.value.trim());
+  const copyTime = () => { if (sched.value !== "night") return sched.value; const t = timeIn.value.trim(); return /^[0-9]:/.test(t) ? "0" + t : t; };
+  a.append(lab("Prune: keep daily / weekly / monthly backups"), kd, kw, km);
+  if (isCopy) a.append(lab("When should the copy run?"), sched, timeIn);
+  a.append(lab("Garbage collection schedule"), gc, lab("Verify"), ver);
+  const hint = h("p", "small");
+  const row = h("div", "row"), yes = h("button", "btn go", "Save changes"), no = closeBtn("Cancel", askMenuOff);
+  const num = (e) => /^[0-9]{1,3}$/.test(e.value.trim()) && +e.value.trim() >= 1;
+  const upd = () => {
+    timeIn.hidden = !isCopy || sched.value !== "night";
+    const bad = !num(kd) || !num(kw) || !num(km) ? "The keep numbers must be whole numbers of 1 or more." : !/^[A-Za-z0-9*:\/,. -]{1,60}$/.test(gc.value.trim()) ? "The garbage collection schedule has characters that are not allowed." : !timeOk() ? "The time must look like 02:30 (hours:minutes, 00:00 to 23:59)." : "";
+    hint.textContent = bad || (ver.value === "off" ? "No automatic verify. An unchecked copy is only a hope - test a restore now and then." : "");
+    yes.disabled = bad !== "";
+  };
+  [kd, kw, km, gc, ver, sched, timeIn].forEach((e) => { e.oninput = upd; e.onchange = upd; });
+  yes.onclick = async () => {
+    yes.disabled = true;
+    const form = {keep_daily: kd.value.trim(), keep_weekly: kw.value.trim(), keep_monthly: km.value.trim(), gc: gc.value.trim(), verify: ver.value, schedule: isCopy ? copyTime() : ""};
+    try {
+      const r = await fetch(BASE + "/api/action", {method: "POST", headers: {"X-PBS-Panel": "1", "Content-Type": "application/json"}, body: JSON.stringify({action: "offsite_settings", drive: o.name, confirm: true, form: form})});
+      const j = await r.json();
+      box.replaceChildren();
+      if (!r.ok) { const e = h("div", "job fail"); e.append(h("div", "", "Not done: " + (j.error || r.status))); box.append(e); }
+      else tick();
+    } catch (e) { box.replaceChildren(); }
+  };
+  row.append(yes, no); a.append(hint, row); box.append(a); upd();
+}
+function askMenuOff() { $("#ask").replaceChildren(); }
+function data0() { return LASTDATA || {}; }
+
+function offsiteCard(data) {
+  const c = card("c12", "Offsite copy · Backblaze B2");
+  if (!data.offsite.length) {
+    c.append(h("p", "small", "Keep a second copy of your backups in a Backblaze B2 bucket. Nothing in your local datastore is changed. Backblaze costs money: storage, plus download beyond a free allowance."));
+    const b = h("button", "btn warnb", "Set up offsite copy..."); b.onclick = () => askOffsite();
+    const r = h("div", "acts"); r.append(b); c.append(r); return c;
+  }
+  data.offsite.forEach((o) => {
+    const l = o.last || {}, when = l.ended ? " \u00B7 " + agoLong(Math.max(0, data.time - l.ended)) : "";
+    const st = l.state === "ok" ? chip("last " + o.last_what + " OK" + when, "good") : l.state === "running" ? chip("running now", "info") : l.state === "never" ? chip("no " + o.last_what + " has run yet", "warn")
+      : chip("last " + o.last_what + " " + l.state + (l.status ? ": " + l.status.slice(0, 60) : ""), l.state === "failed" ? "bad" : "warn");
+    const top = h("div", "ds"); top.append(h("div", "", o.name + (o.mode === "copy" ? " · copy of " + o.source : " · direct to the bucket") + " · bucket " + o.bucket));
+    const chips = h("div", "chips"); chips.append(st); if (!o.datastore_present) chips.append(chip("datastore missing in PBS", "bad"));
+    top.append(chips);
+    top.append(kv([["Endpoint", o.host], ["Schedule", o.mode === "copy" ? o.schedule : "backups come from Proxmox VE"], ["Keeps", ((k) => k.length === 3 ? k[0] + " daily / " + k[1] + " weekly / " + k[2] + " monthly" : "?")((o.keep || "").split("/"))],
+      ["Check of the copy", o.verify || "?"], ["Cache", o.cache + (o.cache_free_gib !== null ? " · " + o.cache_free_gib + " GiB free" + (o.cache_free_gib < 64 ? " (PBS recommends 64-128 GiB)" : "") : "") + (o.cache_max_gib ? " \u00B7 limit " + o.cache_max_gib + " GiB" : "")]]));
+    c.append(top);
+    const r = h("div", "acts");
+    if (o.mode === "copy") { const b = h("button", "btn warnb", "Copy now..."); b.onclick = () => ask("offsite_sync", o.name, "Copy " + o.name + " now", "Starts the copy job right now. It keeps running inside PBS even if you close this page; the first full copy can take many hours and uses your upload line. Follow it under Administration > Tasks in the PBS web interface."); r.append(b); }
+    const vb = h("button", "btn warnb", "Verify now..."); vb.onclick = () => ask("offsite_verify", o.name, "Verify " + o.name + " now", "PBS reads every backup in the bucket back and checks it. This downloads about the size of the whole copy (free up to 3 times what is stored per month at Backblaze, then 0.01 USD per GB). A big copy takes a long time; it keeps running inside PBS if you close this page. Follow it under Administration > Tasks in the PBS web interface."); r.append(vb);
+    const sb = h("button", "btn", "Change settings..."); sb.onclick = () => askSettings(o); r.append(sb);
+    const rm = h("button", "btn warnb", "Remove..."); rm.onclick = () => ask("offsite_remove", o.name, "Remove the offsite copy " + o.name, "Removes the copy job, the prune and verify jobs, the datastore entry and the endpoint from this server. Your backups in the Backblaze bucket are NOT deleted (they keep costing storage until you delete them in Backblaze). Your local datastore is not touched. The local cache folder (only temporary copies; " + o.cache + ") is deleted too. If Proxmox VE uses this datastore as a storage, remove that entry yourself.", o.name, "WARNING: this server stops copying to Backblaze until you set it up again.");
+    r.append(rm); c.append(r);
+  });
+  const more = h("div", "acts"), mb = h("button", "btn", "Set up another offsite copy..."); mb.onclick = () => askOffsite(); more.append(mb); c.append(more);
+  return c;
+}
+
 function ask(action, drive, title, text, typeName, danger) {
   const box = $("#ask"); box.replaceChildren();
   const a = h("div", "ask" + (danger ? " danger" : "")); a.append(h("p", "", title + "?"));
@@ -9126,7 +9290,7 @@ function ask(action, drive, title, text, typeName, danger) {
   no.onclick = () => box.replaceChildren();
   let inp = null;
   if (typeName) {
-    a.append(h("p", "small", "Type the drive name (" + typeName + ") to continue:"));
+    a.append(h("p", "small", (action.indexOf("offsite") === 0 ? "Type the name (" : "Type the drive name (") + typeName + ") to continue:"));
     inp = h("input", "typed"); inp.type = "text"; inp.autocomplete = "off"; inp.spellcheck = false;
     yes.disabled = true;
     inp.oninput = () => { yes.disabled = inp.value !== typeName; };
@@ -9154,6 +9318,9 @@ function jobText(j) {
   if (j.label.indexOf("Remove drive") === 0) return "\u2714 Drive removed from this server - details below";
   if (j.label.indexOf("Change the CHAP login") === 0) return "\u2714 CHAP login saved - details below";
   if (j.label.indexOf("Update the drive monitors") === 0) return "\u2714 Drive monitors checked - details below";
+  if (j.label.indexOf("Set up the offsite copy") === 0) return "\u2714 Offsite copy set up - details below";
+  if (j.label.indexOf("Offsite copy: copy") === 0) return "\u2714 Copy job started - details below";
+  if (j.label.indexOf("Remove the offsite copy") === 0) return "\u2714 Offsite copy removed - details below";
   if (j.label.indexOf("Restart the PBS") === 0) return "\u2714 PBS services restarted";
   return "\u2714 Done: " + j.label;
 }
@@ -9242,7 +9409,7 @@ function render(data) {
   hl.bad.forEach((t) => notes.append(h("li", "bad", t)));
   hl.warn.forEach((t) => notes.append(h("li", "warn", t)));
   paintJob(data.job, data.time);
-  NDRIVES = data.drives.length; LASTDRIVES = data.drives;
+  NDRIVES = data.drives.length; LASTDRIVES = data.drives; LASTDATA = data;
   if (ADDBASE !== null && (data.drives.length > ADDBASE || (data.add && !data.add.running))) {
     const fresh = data.drives.length > ADDBASE;
     ADDBASE = null;
@@ -9277,6 +9444,7 @@ function render(data) {
   const ab = h("button", "btn warnb", "Drives menu...");
   ab.onclick = () => askMenu();
   const aa = h("div", "acts"); aa.append(ab); ad.append(aa); frag.append(ad);
+  frag.append(offsiteCard(data));
   const lg = card("c12", "Monitor log · last lines" + (data.events ? " · " + data.events + " problem event(s) in 24 h" : ""));
   const pre = h("pre", "log"); pre.textContent = data.log_tail.length ? data.log_tail.join("\n") : "The log is empty."; lg.append(pre);
   const cb = h("button", "btn", "Clear the log...");
@@ -10302,6 +10470,904 @@ web_fix_login() {
     echo "The login is saved as typed. Change it again here when you know the right one."
     return 1
 }
+
+# ===========================================================================
+# OFFSITE COPY  (--offsite, and "Offsite copy..." in the panel)  - Backblaze B2 through PBS' own S3 datastore
+# ===========================================================================
+# One engine, two ways to use it:
+#   copy    your local datastore is copied to a B2 bucket by a PBS sync job (only new chunks are sent)
+#   direct  a PBS datastore that lives in the B2 bucket (Proxmox VE backs up straight to it)
+# Everything is done with proxmox-backup-manager. The B2 secret key is handed to it once, on its command line
+# (so it is visible to other local users in the process list for a moment); this script never writes it to a
+# file, to the log or to the page. Nothing in your local datastore is changed or removed by any of this.
+OFF_DIR="${OFF_DIR:-/var/lib/pbs-post-install/offsite}"
+OFF_PBM="${OFF_PBM:-proxmox-backup-manager}"
+OFF_MIN_FREE_GIB=16        # less free space than this for the cache: refused
+OFF_REC_FREE_GIB=64        # PBS recommends 64-128 GiB for the cache of a hosted S3 store: below this only a note
+OFF_APPKEY=""
+
+off_mask() {   # hides the secret key in any text that is about to be shown or logged
+    local t="$1"
+    if [[ -n "${OFF_APPKEY:-}" ]]; then t="${t//"$OFF_APPKEY"/***}"; fi
+    printf '%s' "$t"
+}
+
+off_run() {   # off_run cmd args... : runs it (or only shows it with --dry-run); output and log are masked
+    local out="" rc=0
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then echo "DRY  would run: $(off_mask "$*")"; return 0; fi
+    out=$("$@" 2>&1) || rc=$?
+    out=$(off_mask "$out")
+    out=$(printf '%s\n' "$out" | grep -v -E '^[[:space:]]*Chunkstore create: [0-9]+%[[:space:]]*$' || true)   # PBS prints one line per percent: noise
+    if [[ $rc -ne 0 && -n "${out//[[:space:]]/}" ]]; then printf '%s\n' "$out" | sed 's/^/        /'; fi   # on success PBS's own chatter is left out
+    echo "offsite: $(off_mask "$*") -> rc=${rc}" >> "$LOG_FILE" 2>/dev/null || true
+    return "$rc"
+}
+
+off_step_done() { [[ ${DRY_RUN:-0} -eq 1 ]] || echo "OK  done"; }
+off_valid_name()   { [[ "$1" =~ ^[a-z][a-z0-9-]{3,19}$ ]]; }
+off_valid_bucket() { local re='^[a-z0-9][a-z0-9-]{4,48}[a-z0-9]$'; [[ "$1" =~ $re && "$1" != b2-* ]]; }
+off_valid_host()   { [[ "$1" =~ ^s3\.[a-z0-9-]+\.backblazeb2\.com$ ]]; }
+off_valid_keyid()  { [[ "$1" =~ ^[A-Za-z0-9]{8,40}$ ]]; }
+off_valid_appkey() { local re='^[A-Za-z0-9/+=_.-]{16,80}$'; [[ "$1" =~ $re ]]; }
+off_valid_ds()     { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{2,63}$ ]]; }
+off_valid_path()   { local re='^/[A-Za-z0-9._/-]{1,200}$'; [[ "$1" =~ $re && "$1" != *..* ]]; }
+off_valid_copytime() { [[ "$1" =~ ^([01]?[0-9]|2[0-3]):[0-5][0-9]$ || "$1" == hourly || "$1" =~ ^[0-9]{1,2}/[0-9]{1,2}:[0-5][0-9]$ ]]; }
+off_valid_sched()  { local re='^[A-Za-z0-9*:/,. -]{1,60}$'; [[ "$1" =~ $re ]]; }
+off_valid_int()    { [[ "$1" =~ ^[0-9]{1,3}$ ]] && [[ "$1" -ge 1 ]]; }
+
+off_free_gib() {   # free space in GiB of the folder (or the nearest existing parent)
+    local p="$1"
+    while [[ ! -d "$p" && "$p" != "/" ]]; do p=$(dirname "$p"); done
+    df -P -k "$p" 2>/dev/null | awk 'NR==2{printf "%d", $4/1048576}'
+}
+
+off_cache_cap() {   # off_cache_cap FREE_GIB -> the default size limit for the cache: half of the free space, 4-128 GiB
+    local f="${1:-0}" c
+    [[ "$f" =~ ^[0-9]+$ ]] || f=0
+    c=$(( f / 2 )); [[ $c -lt 4 ]] && c=4; [[ $c -gt 128 ]] && c=128
+    printf '%s' "$c"
+}
+
+off_pbs_ver() {   # the installed PBS version (OFF_PBS_VERSION is for tests)
+    local v="${OFF_PBS_VERSION:-}"
+    # shellcheck disable=SC2016
+    if [[ -z "$v" ]]; then v=$(dpkg-query -W -f='${Version}' proxmox-backup-server 2>/dev/null || true); fi
+    printf '%s' "$v"
+}
+off_pbs_old() {   # true when PBS is older than 4.2 (S3 storage is officially supported from 4.2)
+    local v a b
+    v=$(off_pbs_ver)
+    [[ "$v" =~ ^([0-9]+)\.([0-9]+) ]] || return 1
+    a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[2]}
+    (( a < 4 || (a == 4 && b < 2) ))
+}
+
+off_df_list() {   # "mountpoint freeGiB" for every real disk with a plain mount point (OFF_DF_FILE is for tests)
+    if [[ -n "${OFF_DF_FILE:-}" ]]; then cat "$OFF_DF_FILE"; return 0; fi
+    df -P -k -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs -x proc -x sysfs 2>/dev/null \
+        | awk 'NR>1 && NF==6 && $6 !~ /^\/(boot|run|dev|sys|proc|snap)/ && $6 != "/" {printf "%s %d\n", $6, $4/1048576}' || true
+}
+off_cache_choices() {   # off_cache_choices NAME -> "path freeGiB" lines: other disks with enough room that are not inside a datastore
+    local mnt free path
+    while read -r mnt free; do
+        [[ -n "$mnt" && "$free" =~ ^[0-9]+$ ]] || continue
+        [[ "$free" -ge "$OFF_REC_FREE_GIB" ]] || continue
+        path="${mnt%/}/pbs-s3-cache/${1}"
+        off_valid_path "$path" || continue
+        [[ -z "$(ds_overlapping "$path")" ]] || continue
+        printf '%s %s\n' "$path" "$free"
+    done < <(off_df_list)
+}
+web_offsite_cache() {   # JSON for the panel: space where the cache goes by default, and better places if the disk is small
+    local free first=1 path f
+    free=$(off_free_gib "/var/lib/pbs-s3-cache"); free="${free:-0}"
+    local pv; pv=$(off_pbs_ver); pv="${pv//[^0-9A-Za-z.+~:-]/}"
+    printf '{"default":"/var/lib/pbs-s3-cache","default_free":%s,"rec":%s,"min":%s,"pbs":"%s","pbs_old":%s,"choices":[' "$free" "$OFF_REC_FREE_GIB" "$OFF_MIN_FREE_GIB" "$pv" "$(off_pbs_old && echo true || echo false)"
+    while read -r path f; do
+        [[ -n "$path" ]] || continue
+        if [[ $first -eq 0 ]]; then printf ','; fi
+        first=0
+        printf '{"path":"%s","free":%s}' "$path" "$f"
+    done < <(off_cache_choices "b2-offsite")
+    printf ']}\n'
+}
+
+off_ds_exists() { awk -v n="$1" '$1=="datastore:" && $2==n {f=1} END{exit f?0:1}' "$DS_CFG" 2>/dev/null; }
+off_ds_path()   { awk -v n="$1" '$1=="datastore:"{cur=$2} cur==n && $1=="path"{print $2; exit}' "$DS_CFG" 2>/dev/null; }
+off_ds_is_s3()  { awk -v n="$1" '$1=="datastore:"{cur=$2} cur==n && $1=="backend"{f=1} END{exit f?0:1}' "$DS_CFG" 2>/dev/null; }
+off_local_stores() {   # names of the datastores that are NOT S3 (these can be copied)
+    local n
+    while IFS= read -r n; do
+        if [[ -n "$n" ]] && ! off_ds_is_s3 "$n"; then echo "$n"; fi
+    done < <(awk '$1=="datastore:"{print $2}' "$DS_CFG" 2>/dev/null)
+}
+
+off_has() {   # off_has "s3 endpoint" ID  |  off_has sync-job ID  |  off_has prune-job ID
+    local -a sub; local j=""
+    read -r -a sub <<< "$1"
+    j=$("$OFF_PBM" "${sub[@]}" list --output-format json 2>/dev/null) || true
+    grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"${2}\"" <<< "$j"
+}
+
+off_conf() { echo "${OFF_DIR}/${1}.conf"; }
+off_conf_get() {   # off_conf_get NAME KEY -> value from the saved (non-secret) settings
+    awk -F= -v k="$2" '$1==k{v=$0; sub(/^[^=]*=/,"",v); gsub(/^'\''|'\''$/,"",v); print v; exit}' "$(off_conf "$1")" 2>/dev/null
+}
+
+off_rollback() {   # undo what this run created, newest first. Never touches data in the bucket or the local datastore.
+    local what
+    for what in "$@"; do
+        case "$what" in
+            sync)  off_run "$OFF_PBM" sync-job remove "${OFF_NAME}-sync" || true ;;
+            prune) off_run "$OFF_PBM" prune-job remove "${OFF_NAME}-prune" || true ;;
+            verify) off_run "$OFF_PBM" verify-job remove "${OFF_NAME}-verify" || true ;;
+            ds)    off_run "$OFF_PBM" datastore remove "$OFF_NAME" || true ;;
+            ep)    off_run "$OFF_PBM" s3 endpoint remove "$OFF_NAME" || true ;;
+        esac
+    done
+    echo "NOTE  What this run had created was removed again. Nothing in the bucket was deleted."
+}
+
+# off_setup_core: all inputs are variables (never asked here), the secret key is in OFF_APPKEY.
+#   OFF_NAME OFF_MODE(copy|direct) OFF_BUCKET OFF_HOST OFF_KEYID OFF_APPKEY OFF_SOURCE OFF_CACHE
+#   OFF_SCHEDULE OFF_KEEP_DAILY OFF_KEEP_WEEKLY OFF_KEEP_MONTHLY OFF_GC OFF_VERIFY(monthly|weekly|off) OFF_START(0|1)
+off_setup_core() {
+    local region free made=() ov sj pj vj vsched=""
+    if [[ $EUID -ne 0 && ${DRY_RUN:-0} -eq 0 ]]; then echo "FAILED  Needs root."; return 2; fi
+    if ! command -v "$OFF_PBM" >/dev/null 2>&1; then echo "FAILED  proxmox-backup-manager was not found - this must run on the PBS server."; return 1; fi
+    sj="${OFF_NAME}-sync"; pj="${OFF_NAME}-prune"; vj="${OFF_NAME}-verify"
+    OFF_VERIFY="${OFF_VERIFY:-monthly}"
+    # ---- 1. check every input (nothing is changed before all of them are fine)
+    off_valid_name "$OFF_NAME"   || { echo "FAILED  The name must be 4-20 characters: lowercase letters, digits and -, starting with a letter."; return 1; }
+    [[ "$OFF_MODE" == "copy" || "$OFF_MODE" == "direct" ]] || { echo "FAILED  Choose copy or direct."; return 1; }
+    off_valid_bucket "$OFF_BUCKET" || { echo "FAILED  The bucket name is not accepted: use only small letters (a-z), digits and -, 6-50 characters, not starting with b2- (PBS refuses capital letters; make a new bucket in Backblaze if yours has them)."; return 1; }
+    off_valid_host "$OFF_HOST"   || { echo "FAILED  The endpoint must look like s3.eu-central-003.backblazeb2.com (see the bucket's details in Backblaze)."; return 1; }
+    off_valid_keyid "$OFF_KEYID" || { echo "FAILED  The key ID looks wrong (letters and digits only)."; return 1; }
+    off_valid_appkey "$OFF_APPKEY" || { echo "FAILED  The application key looks wrong (16-80 letters, digits and / + = _ . -)."; return 1; }
+    off_valid_path "$OFF_CACHE"  || { echo "FAILED  The cache folder must be a plain absolute path."; return 1; }
+    [[ "$OFF_SCHEDULE" =~ ^[0-9]:[0-5][0-9]$ ]] && OFF_SCHEDULE="0${OFF_SCHEDULE}"
+    off_valid_copytime "$OFF_SCHEDULE" || { echo "FAILED  The copy time must look like 02:30, or be hourly, or 0/2:00 (every 2 hours)."; return 1; }
+    off_valid_sched "$OFF_GC"    || { echo "FAILED  The garbage-collection schedule has characters that are not allowed."; return 1; }
+    case "$OFF_VERIFY" in
+        monthly) vsched="*-*-01 06:00" ;;
+        weekly)  vsched="sat 06:00" ;;
+        off)     vsched="" ;;
+        *) echo "FAILED  Choose monthly, weekly or off for the check of the copy."; return 1 ;;
+    esac
+    for ov in "$OFF_KEEP_DAILY" "$OFF_KEEP_WEEKLY" "$OFF_KEEP_MONTHLY"; do
+        off_valid_int "$ov" || { echo "FAILED  The keep numbers must be whole numbers of 1 or more."; return 1; }
+    done
+    if [[ "$OFF_MODE" == "copy" ]]; then
+        off_valid_ds "$OFF_SOURCE" || { echo "FAILED  The datastore to copy has a bad name."; return 1; }
+        off_ds_exists "$OFF_SOURCE" || { echo "FAILED  There is no datastore called ${OFF_SOURCE} on this server."; return 1; }
+        if off_ds_is_s3 "$OFF_SOURCE"; then echo "FAILED  ${OFF_SOURCE} already lives in an S3 bucket - pick a local datastore to copy."; return 1; fi
+    fi
+    if [[ -e "$(off_conf "$OFF_NAME")" ]] || off_ds_exists "$OFF_NAME" || off_has "s3 endpoint" "$OFF_NAME" \
+       || off_has sync-job "$sj" || off_has prune-job "$pj" || off_has verify-job "$vj"; then
+        echo "FAILED  The name ${OFF_NAME} is already used by this server (a datastore, endpoint or job). Pick another name; nothing was changed."; return 1
+    fi
+    ov=$(ds_overlapping "$OFF_CACHE" | paste -sd' ' - || true)
+    if [[ -n "$ov" ]]; then echo "FAILED  The cache folder would be inside or around the datastore ${ov}. The cache needs its own folder."; return 1; fi
+    if [[ -d "$OFF_CACHE" && -n "$(ls -A "$OFF_CACHE" 2>/dev/null)" ]]; then echo "FAILED  The cache folder ${OFF_CACHE} is not empty (left over from an earlier copy?). Empty or delete it, or choose another folder."; return 1; fi
+    free=$(off_free_gib "$OFF_CACHE"); free="${free:-0}"
+    [[ -n "${OFF_CACHE_MAX:-}" ]] || OFF_CACHE_MAX=$(off_cache_cap "$free")
+    off_valid_int "$OFF_CACHE_MAX" || { echo "FAILED  The cache size limit must be a whole number of GiB (like 20)."; return 1; }
+    if [[ "$OFF_CACHE_MAX" -gt "$free" && "$free" -ge "$OFF_MIN_FREE_GIB" ]]; then
+        echo "FAILED  The cache size limit (${OFF_CACHE_MAX} GiB) is more than the free space where the cache would be (${free} GiB). Choose a smaller limit."; return 1
+    fi
+    if [[ "$free" -lt "$OFF_MIN_FREE_GIB" ]]; then
+        echo "FAILED  Only ${free} GiB is free where the cache would be. At least ${OFF_MIN_FREE_GIB} GiB is needed (PBS recommends ${OFF_REC_FREE_GIB}-128 GiB). Pick a folder on a bigger disk."; return 1
+    fi
+    if [[ "$free" -lt "$OFF_REC_FREE_GIB" ]]; then
+        echo "NOTE  ${free} GiB is free for the cache. PBS recommends ${OFF_REC_FREE_GIB}-128 GiB; with less, more data is fetched from B2 again (which can cost download volume)."
+    fi
+    if off_pbs_old; then
+        echo "NOTE  This server runs PBS $(off_pbs_ver). S3 storage is officially supported from PBS 4.2; in older versions it is only a technology preview. Updating PBS first is recommended (the installer's 'Prepare the server' step does it)."
+    fi
+    echo "NOTE  The cache is limited to ${OFF_CACHE_MAX} GiB, so it can never fill the disk of this server (${free} GiB free now). When it is full, PBS removes the oldest cached data; the backups stay safe in the bucket."
+    echo "OK  All inputs look fine."
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then echo "DRY  DRY RUN: nothing will be changed. The steps would be:"; fi
+    # ---- 2. the steps (each one is undone again if a later one fails)
+    region="${OFF_HOST#s3.}"; region="${region%%.*}"
+    echo "STEP  1/6  Adding the Backblaze endpoint (${OFF_HOST}, region ${region})"
+    if ! off_run "$OFF_PBM" s3 endpoint create "$OFF_NAME" --access-key "$OFF_KEYID" --secret-key "$OFF_APPKEY" \
+            --endpoint '{{bucket}}.s3.{{region}}.backblazeb2.com' --region "$region" --provider-quirks skip-if-none-match-header; then
+        echo "FAILED  PBS did not accept the endpoint."; return 1
+    fi
+    made+=(ep); off_step_done
+    echo "STEP  2/6  Testing the bucket with the key"
+    if ! off_run "$OFF_PBM" s3 check "$OFF_NAME" "$OFF_BUCKET" --store-prefix "$OFF_NAME"; then
+        echo "FAILED  The bucket test failed. Usual reasons: the key ID or application key is wrong, the key is not allowed to use this bucket"
+        echo "        (create the key with Read and Write for this one bucket, with a tick in 'Allow List All Bucket Names'), the bucket name is wrong, or the endpoint belongs to another region."
+        off_rollback "${made[@]}"; return 1
+    fi
+    off_step_done
+    echo "STEP  3/6  Creating the datastore in the bucket (local cache: ${OFF_CACHE})"
+    if [[ ${DRY_RUN:-0} -eq 0 ]]; then
+        mkdir -p "$OFF_CACHE" 2>/dev/null || true
+        if getent passwd backup >/dev/null 2>&1; then chown backup:backup "$OFF_CACHE" 2>/dev/null || true; fi
+    fi
+    if ! off_run "$OFF_PBM" datastore create "$OFF_NAME" "$OFF_CACHE" --backend "type=s3,client=${OFF_NAME},bucket=${OFF_BUCKET},max-cache-size=${OFF_CACHE_MAX}G" --gc-schedule "$OFF_GC"; then
+        echo "FAILED  PBS did not create the datastore."; off_rollback "${made[@]}"; return 1
+    fi
+    made=(ds "${made[@]}"); off_step_done
+    echo "STEP  4/6  Keeping only what you want in the bucket (prune job: ${OFF_KEEP_DAILY} daily, ${OFF_KEEP_WEEKLY} weekly, ${OFF_KEEP_MONTHLY} monthly)"
+    if ! off_run "$OFF_PBM" prune-job create "$pj" --store "$OFF_NAME" --schedule "03:30" \
+            --keep-daily "$OFF_KEEP_DAILY" --keep-weekly "$OFF_KEEP_WEEKLY" --keep-monthly "$OFF_KEEP_MONTHLY"; then
+        echo "FAILED  PBS did not create the prune job."; off_rollback "${made[@]}"; return 1
+    fi
+    made=(prune "${made[@]}"); off_step_done
+    if [[ -n "$vsched" ]]; then
+        echo "STEP  5/6  Checking the copy in the bucket ${OFF_VERIFY} (a verify job; it downloads the data it checks - about the size of the copy per run)"
+        if ! off_run "$OFF_PBM" verify-job create "$vj" --store "$OFF_NAME" --schedule "$vsched" --ignore-verified true --outdated-after 30; then
+            echo "FAILED  PBS did not create the verify job."; off_rollback "${made[@]}"; return 1
+        fi
+        made=(verify "${made[@]}"); off_step_done
+    else
+        echo "STEP  5/6  No automatic check of the copy in the bucket (you chose off). An unchecked copy is only a hope - test a restore now and then."
+    fi
+    if [[ "$OFF_MODE" == "copy" ]]; then
+        echo "STEP  6/6  Creating the copy job ${OFF_SOURCE} -> ${OFF_NAME} (${OFF_SCHEDULE}; only new data is sent; vanished snapshots are NOT deleted in the bucket)"
+        if ! off_run "$OFF_PBM" sync-job create "$sj" --store "$OFF_NAME" --remote-store "$OFF_SOURCE" --schedule "$OFF_SCHEDULE" --remove-vanished false; then
+            echo "FAILED  PBS did not create the copy job."; off_rollback "${made[@]}"; return 1
+        fi
+        made=(sync "${made[@]}"); off_step_done
+    else
+        echo "STEP  6/6  Direct mode: no copy job. Add the datastore ${OFF_NAME} as a storage in Proxmox VE yourself (Datacenter > Storage > Add > Proxmox Backup Server)."
+    fi
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then echo "DRY  DRY RUN finished. Nothing was changed."; return 0; fi
+    mkdir -p "$OFF_DIR"; chmod 700 "$OFF_DIR"
+    {
+        echo "NAME='${OFF_NAME}'"; echo "MODE='${OFF_MODE}'"; echo "BUCKET='${OFF_BUCKET}'"; echo "HOST='${OFF_HOST}'"
+        echo "REGION='${region}'"; echo "SOURCE='${OFF_SOURCE:-}'"; echo "CACHE='${OFF_CACHE}'"; echo "CACHEMAX='${OFF_CACHE_MAX}'"; echo "SCHEDULE='${OFF_SCHEDULE}'"
+        echo "KEEP='${OFF_KEEP_DAILY}/${OFF_KEEP_WEEKLY}/${OFF_KEEP_MONTHLY}'"; echo "GC='${OFF_GC}'"; echo "VERIFY='${OFF_VERIFY}'"; echo "CREATED='$(date '+%F %T')'"
+    } > "$(off_conf "$OFF_NAME")"
+    chmod 600 "$(off_conf "$OFF_NAME")"
+    echo "OK  Set up: ${OFF_NAME} (${OFF_MODE}) in the bucket ${OFF_BUCKET}."
+    echo "NOTE  Data is stored in the bucket exactly as PBS holds it: NOT encrypted unless your backups are encrypted (client-side encryption in Proxmox VE). This tool does not set up encryption."
+    echo "NOTE  In Backblaze, set the bucket's Lifecycle Settings to 'Keep only the last version' (newer screens: 'Keep only the latest version of each object'). Otherwise garbage collection deletes chunks but the bucket keeps them as hidden versions, and they still cost storage."
+    echo "NOTE  A verify downloads the data it checks. Download is free up to 3x what is stored per month, then 0.01 USD/GB: monthly is inside that, weekly is about 4x, daily would be expensive. Your restores count too."
+    echo "NOTE  Also test a restore of a small VM from the bucket now and then - it is the only real proof that the copy works."
+    if [[ "$OFF_MODE" == "copy" && "${OFF_START:-0}" == "1" ]]; then
+        echo "STEP  Starting the first copy now (it keeps running on the server; the first full copy can take many hours)"
+        off_run timeout 60 "$OFF_PBM" sync-job run "$sj" || echo "NOTE  The start command did not answer in time. Check Administration > Tasks in the PBS web interface; the schedule starts it anyway."
+    fi
+    return 0
+}
+
+off_cache_deletable() {   # off_cache_deletable NAME CACHE : may the cache folder of the offsite copy NAME be deleted when it is removed?
+    # Yes for the folder the user chose (any name), unless it is a system folder or a mount point, it is inside or around a datastore,
+    # or another offsite setup uses it. (Setup only accepts a cache folder that was empty, so everything in it came from PBS.)
+    local n="$1" c="$2" f d on
+    off_valid_name "$n" && off_valid_path "$c" || return 1
+    c="${c%/}"
+    case "$c" in
+        ""|/|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var|/var/lib|/var/log|/var/lib/pbs-s3-cache|/var/lib/proxmox-backup|/etc/proxmox-backup|/mnt/datastore) return 1 ;;
+    esac
+    [[ "$c" == /*/* ]] || return 1
+    [[ ! -L "$c" ]] || return 1
+    # the offsite datastore itself points at this folder until PBS has removed it - that one does not count
+    [[ -z "$(ds_overlapping "$c" | grep -vx -- "$n" | paste -sd' ' - || true)" ]] || return 1
+    for f in "${OFF_DIR}"/*.conf; do
+        [[ -f "$f" ]] || continue
+        on=$(basename "$f" .conf); [[ "$on" == "$n" ]] && continue
+        d=$(off_conf_get "$on" CACHE)
+        if [[ -n "$d" && ( "$d" == "$c" || "$d" == "$c"/* || "$c" == "$d"/* ) ]]; then return 1; fi
+    done
+    if command -v mountpoint >/dev/null 2>&1 && mountpoint -q -- "$c" 2>/dev/null; then return 1; fi
+    if awk -v p="$c/" 'index($2,p)==1{f=1} END{exit !f}' /proc/mounts 2>/dev/null; then return 1; fi
+    if [[ "${OFF_DIR}" == "$c" || "${OFF_DIR}" == "$c"/* ]]; then return 1; fi
+    return 0
+}
+
+off_remove_core() {   # off_remove_core NAME [1] : removes the jobs, the datastore entry and the endpoint (with 1 also the local cache folder). Data in the bucket always stays.
+    local n="${1:-}" delc="${2:-0}" cache rmode rsrc par
+    if [[ $EUID -ne 0 && ${DRY_RUN:-0} -eq 0 ]]; then echo "FAILED  Needs root."; return 2; fi
+    off_valid_name "$n" || { echo "FAILED  Bad name - nothing was changed."; return 1; }
+    [[ -f "$(off_conf "$n")" ]] || { echo "FAILED  ${n} was not set up by this tool - nothing was changed."; return 1; }
+    cache=$(off_conf_get "$n" CACHE); rmode=$(off_conf_get "$n" MODE); rsrc=$(off_conf_get "$n" SOURCE)
+    OFF_NAME="$n"
+    echo "STEP  Removing the copy job, the prune job, the datastore entry and the endpoint of ${n}"
+    if off_has sync-job "${n}-sync"; then off_run "$OFF_PBM" sync-job remove "${n}-sync" || { echo "FAILED  The copy job could not be removed."; return 1; }; fi
+    if off_has prune-job "${n}-prune"; then off_run "$OFF_PBM" prune-job remove "${n}-prune" || { echo "FAILED  The prune job could not be removed."; return 1; }; fi
+    if off_has verify-job "${n}-verify"; then off_run "$OFF_PBM" verify-job remove "${n}-verify" || { echo "FAILED  The verify job could not be removed."; return 1; }; fi
+    if off_ds_exists "$n"; then
+        off_run "$OFF_PBM" datastore remove "$n" || { echo "FAILED  PBS did not remove the datastore (a task may be running on it). Nothing else was removed."; return 1; }
+    fi
+    if off_has "s3 endpoint" "$n"; then off_run "$OFF_PBM" s3 endpoint remove "$n" || { echo "FAILED  The endpoint could not be removed."; return 1; }; fi
+    if [[ ${DRY_RUN:-0} -eq 0 ]]; then rm -f "$(off_conf "$n")"; fi
+    echo "OK  ${n} is removed from this server."
+    if [[ "$rmode" == "copy" && -n "$rsrc" ]]; then
+        echo "NOTE  Your local datastore ${rsrc} was not touched: it is your own backup storage, the offsite copy only read from it."
+    fi
+    echo "NOTE  Your backups in the Backblaze bucket were NOT deleted (they still cost storage; delete them in Backblaze if you do not need them)."
+    if [[ "$delc" == "1" && ${DRY_RUN:-0} -eq 0 && -d "$cache" ]]; then
+        if off_cache_deletable "$n" "$cache"; then
+            if rm -rf -- "$cache"; then
+                echo "OK  The local cache folder ${cache} was deleted (it only held temporary copies of what is in the bucket)."
+                # the folder pbs-s3-cache that holds the caches goes too, but only when nothing else is in it (rmdir cannot delete anything that is not empty)
+                par=$(dirname "$cache")
+                if [[ "$(basename "$par")" == "pbs-s3-cache" ]] && rmdir -- "$par" 2>/dev/null; then
+                    echo "OK  The empty folder ${par} was removed too."
+                fi
+            else
+                echo "NOTE  The cache folder ${cache} could not be deleted - delete it yourself when you want the space back."
+            fi
+        else
+            echo "NOTE  The cache folder ${cache} was left alone, because it is a system folder or a disk, it lies inside or around a datastore, or another offsite copy uses it. Delete it yourself if you want the space back."
+        fi
+    elif [[ -d "$cache" ]]; then
+        echo "NOTE  The cache folder ${cache} was left as it is. You can delete it when you want the space back."
+    fi
+    echo "NOTE  If Proxmox VE uses this datastore as a storage, remove that storage entry under Datacenter > Storage yourself."
+    return 0
+}
+
+off_sync_core() {   # off_sync_core NAME : starts the copy job now (the job keeps running inside PBS)
+    local n="${1:-}"
+    off_valid_name "$n" || { echo "FAILED  Bad name."; return 1; }
+    [[ -f "$(off_conf "$n")" ]] || { echo "FAILED  ${n} was not set up by this tool."; return 1; }
+    [[ "$(off_conf_get "$n" MODE)" == "copy" ]] || { echo "FAILED  ${n} is a direct datastore - there is no copy job to run. Backups go straight to it from Proxmox VE."; return 1; }
+    if ! off_has sync-job "${n}-sync"; then echo "FAILED  The copy job ${n}-sync does not exist in PBS any more."; return 1; fi
+    echo "STEP  Copying now: the copy job ${n}-sync (this waits until the copy is finished)"
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then off_run timeout 60 "$OFF_PBM" sync-job run "${n}-sync"; return 0; fi
+    local out rc=0 sumline
+    out=$(timeout 60 "$OFF_PBM" sync-job run "${n}-sync" 2>&1) || rc=$?
+    out=$(off_mask "$out")
+    echo "offsite: sync-job run ${n}-sync -> rc=${rc}" >> "$LOG_FILE" 2>/dev/null || true
+    if [[ $rc -eq 0 ]]; then
+        sumline=$(grep -m1 -E '^Summary: ' <<< "$out" || true)
+        echo "OK  The copy is finished and went well."
+        [[ -n "$sumline" ]] && echo "NOTE  ${sumline}"
+        return 0
+    fi
+    if [[ $rc -eq 124 ]]; then
+        echo "NOTE  The copy is still running (it can take a long time the first time). It keeps running inside PBS: follow it under Administration > Tasks in the PBS web interface, or here in the status."
+        return 0
+    fi
+    printf '%s\n' "$out" | grep -v -E '^[[:space:]]*Chunkstore create: [0-9]+%[[:space:]]*$' | tail -15 | sed 's/^/        /'
+    echo "FAILED  The copy did not finish well (see above). Details: Administration > Tasks in the PBS web interface."
+    return 1
+}
+
+off_conf_set() {   # off_conf_set NAME KEY VALUE : change one line of the saved (non-secret) settings
+    local f; f=$(off_conf "$1")
+    [[ -f "$f" ]] || return 1
+    { grep -v "^${2}=" "$f" || true; echo "${2}='${3}'"; } > "${f}.new" && chmod 600 "${f}.new" && mv "${f}.new" "$f"
+}
+
+off_verify_core() {   # off_verify_core NAME : Verify now - PBS reads every backup of the datastore back from the bucket and checks it
+    local n="${1:-}" out rc=0
+    off_valid_name "$n" || { echo "FAILED  Bad name."; return 1; }
+    [[ -f "$(off_conf "$n")" ]] || { echo "FAILED  ${n} was not set up by this tool."; return 1; }
+    off_ds_exists "$n" || { echo "FAILED  The datastore ${n} does not exist in PBS any more."; return 1; }
+    echo "STEP  Verify now: PBS reads every backup in ${n} back from the bucket and checks it (this waits until it is finished)"
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then off_run timeout 840 "$OFF_PBM" verify "$n"; return 0; fi
+    out=$(timeout 840 "$OFF_PBM" verify "$n" 2>&1) || rc=$?
+    out=$(off_mask "$out")
+    echo "offsite: verify ${n} -> rc=${rc}" >> "$LOG_FILE" 2>/dev/null || true
+    if [[ $rc -eq 0 ]]; then
+        echo "OK  Verify finished: every backup in ${n} was read back from the bucket and is fine."
+        return 0
+    fi
+    if [[ $rc -eq 124 ]]; then
+        echo "NOTE  Verify is still running (a big copy takes a long time). It keeps running inside PBS: follow it under Administration > Tasks in the PBS web interface."
+        return 0
+    fi
+    printf '%s\n' "$out" | tail -15 | sed 's/^/        /'
+    echo "FAILED  Verify found a problem or did not finish (see above). Details: Administration > Tasks in the PBS web interface."
+    return 1
+}
+
+# off_settings_core NAME : change the settings of an offsite copy that is already set up. Values come in
+#   OFF_KEEP_DAILY OFF_KEEP_WEEKLY OFF_KEEP_MONTHLY OFF_SCHEDULE(copy mode only) OFF_GC OFF_VERIFY(monthly|weekly|off)
+# The cache folder, its size limit, the bucket and the key are NOT changed here.
+off_settings_core() {
+    local n="${1:-}" mode pj sj vj vsched=""
+    if [[ $EUID -ne 0 && ${DRY_RUN:-0} -eq 0 ]]; then echo "FAILED  Needs root."; return 2; fi
+    off_valid_name "$n" || { echo "FAILED  Bad name."; return 1; }
+    [[ -f "$(off_conf "$n")" ]] || { echo "FAILED  ${n} was not set up by this tool."; return 1; }
+    off_ds_exists "$n" || { echo "FAILED  The datastore ${n} does not exist in PBS any more."; return 1; }
+    mode=$(off_conf_get "$n" MODE); pj="${n}-prune"; sj="${n}-sync"; vj="${n}-verify"
+    local k
+    for k in "$OFF_KEEP_DAILY" "$OFF_KEEP_WEEKLY" "$OFF_KEEP_MONTHLY"; do
+        off_valid_int "$k" || { echo "FAILED  The keep numbers must be whole numbers of 1 or more."; return 1; }
+    done
+    if [[ "$mode" == "copy" ]]; then
+        [[ "$OFF_SCHEDULE" =~ ^[0-9]:[0-5][0-9]$ ]] && OFF_SCHEDULE="0${OFF_SCHEDULE}"
+        off_valid_copytime "$OFF_SCHEDULE" || { echo "FAILED  The copy time must look like 02:30, or be hourly, or 0/2:00 (every 2 hours)."; return 1; }
+    fi
+    off_valid_sched "$OFF_GC" || { echo "FAILED  The garbage-collection schedule has characters that are not allowed."; return 1; }
+    case "${OFF_VERIFY:-}" in
+        monthly) vsched="*-*-01 06:00" ;;
+        weekly)  vsched="sat 06:00" ;;
+        off)     vsched="" ;;
+        *) echo "FAILED  Choose monthly, weekly or off for the verify."; return 1 ;;
+    esac
+    echo "OK  All inputs look fine."
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then echo "DRY  DRY RUN: nothing will be changed. The steps would be:"; fi
+    echo "STEP  1/4  Prune: keep ${OFF_KEEP_DAILY} daily, ${OFF_KEEP_WEEKLY} weekly and ${OFF_KEEP_MONTHLY} monthly"
+    if off_has prune-job "$pj"; then
+        off_run "$OFF_PBM" prune-job update "$pj" --keep-daily "$OFF_KEEP_DAILY" --keep-weekly "$OFF_KEEP_WEEKLY" --keep-monthly "$OFF_KEEP_MONTHLY" || { echo "FAILED  PBS did not change the prune job. Nothing else was changed."; return 1; }
+    else
+        off_run "$OFF_PBM" prune-job create "$pj" --store "$n" --schedule "03:30" --keep-daily "$OFF_KEEP_DAILY" --keep-weekly "$OFF_KEEP_WEEKLY" --keep-monthly "$OFF_KEEP_MONTHLY" || { echo "FAILED  PBS did not create the prune job. Nothing else was changed."; return 1; }
+    fi
+    off_step_done
+    echo "STEP  2/4  Garbage collection: ${OFF_GC}"
+    off_run "$OFF_PBM" datastore update "$n" --gc-schedule "$OFF_GC" || { echo "FAILED  PBS did not change the garbage collection. The steps before this one were saved."; return 1; }
+    off_step_done
+    if [[ "$mode" == "copy" ]]; then
+        echo "STEP  3/4  Copy job: ${OFF_SCHEDULE}"
+        if off_has sync-job "$sj"; then
+            off_run "$OFF_PBM" sync-job update "$sj" --schedule "$OFF_SCHEDULE" || { echo "FAILED  PBS did not change the copy job. The steps before this one were saved."; return 1; }
+        else
+            echo "FAILED  The copy job ${sj} does not exist in PBS any more."; return 1
+        fi
+        off_step_done
+    else
+        echo "STEP  3/4  Direct datastore: no copy job. Backups come from Proxmox VE, so there is no copy time."
+    fi
+    if [[ -n "$vsched" ]]; then
+        echo "STEP  4/4  Verify job ${OFF_VERIFY} (it downloads the data it checks - about the size of the copy per run)"
+        if off_has verify-job "$vj"; then
+            off_run "$OFF_PBM" verify-job update "$vj" --schedule "$vsched" || { echo "FAILED  PBS did not change the verify job. The steps before this one were saved."; return 1; }
+        else
+            off_run "$OFF_PBM" verify-job create "$vj" --store "$n" --schedule "$vsched" --ignore-verified true --outdated-after 30 || { echo "FAILED  PBS did not create the verify job. The steps before this one were saved."; return 1; }
+        fi
+    else
+        echo "STEP  4/4  No automatic verify (you chose off). An unchecked copy is only a hope - test a restore now and then."
+        if off_has verify-job "$vj"; then
+            off_run "$OFF_PBM" verify-job remove "$vj" || { echo "FAILED  PBS did not remove the verify job. The steps before this one were saved."; return 1; }
+        fi
+    fi
+    off_step_done
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then echo "DRY  DRY RUN finished. Nothing was changed."; return 0; fi
+    off_conf_set "$n" KEEP "${OFF_KEEP_DAILY}/${OFF_KEEP_WEEKLY}/${OFF_KEEP_MONTHLY}"
+    off_conf_set "$n" GC "$OFF_GC"
+    off_conf_set "$n" VERIFY "$OFF_VERIFY"
+    [[ "$mode" == "copy" ]] && off_conf_set "$n" SCHEDULE "$OFF_SCHEDULE"
+    echo "OK  The settings of ${n} are changed. The cache folder, its size limit and the bucket stay as they were."
+    echo "NOTE  Changes you make directly in the PBS web interface are not noticed by this tool; the status here shows what was set through the tool."
+    return 0
+}
+
+web_offsite_settings() {   # the panel's settings change: "KEY=value" lines on stdin, ending with END=1
+    local line k v n=""
+    WEB_MODE=1
+    OFF_KEEP_DAILY=""; OFF_KEEP_WEEKLY=""; OFF_KEEP_MONTHLY=""; OFF_SCHEDULE=""; OFF_GC=""; OFF_VERIFY=""
+    while IFS= read -r -t 10 line; do
+        k="${line%%=*}"; v="${line#*=}"
+        case "$k" in
+            NAME) n="$v" ;; KEEP_DAILY) OFF_KEEP_DAILY="$v" ;; KEEP_WEEKLY) OFF_KEEP_WEEKLY="$v" ;; KEEP_MONTHLY) OFF_KEEP_MONTHLY="$v" ;;
+            SCHEDULE) OFF_SCHEDULE="$v" ;; GC) OFF_GC="$v" ;; VERIFY) OFF_VERIFY="$v" ;; END) break ;;
+        esac
+    done
+    touch "$LOG_FILE"; chmod 600 "$LOG_FILE"
+    echo "=== web-offsite-settings v${VERSION} ${n} $(date '+%F %T')" >> "$LOG_FILE"
+    off_settings_core "$n"
+}
+
+web_offsite_setup() {   # the panel's setup: "KEY=value" lines on stdin, ending with END=1 (the secret key only ever comes this way)
+    local line k v
+    WEB_MODE=1
+    OFF_NAME=""; OFF_MODE=""; OFF_BUCKET=""; OFF_HOST=""; OFF_KEYID=""; OFF_APPKEY=""; OFF_SOURCE=""; OFF_CACHE=""; OFF_CACHE_MAX=""
+    OFF_SCHEDULE=""; OFF_KEEP_DAILY=""; OFF_KEEP_WEEKLY=""; OFF_KEEP_MONTHLY=""; OFF_GC=""; OFF_VERIFY="monthly"; OFF_START=0
+    while IFS= read -r -t 10 line; do
+        k="${line%%=*}"; v="${line#*=}"
+        case "$k" in
+            NAME) OFF_NAME="$v" ;; MODE) OFF_MODE="$v" ;; BUCKET) OFF_BUCKET="$v" ;; HOST) OFF_HOST="$v" ;;
+            KEYID) OFF_KEYID="$v" ;; APPKEY) OFF_APPKEY="$v" ;; SOURCE) OFF_SOURCE="$v" ;; CACHE) OFF_CACHE="$v" ;; CACHE_MAX) OFF_CACHE_MAX="$v" ;;
+            SCHEDULE) OFF_SCHEDULE="$v" ;; KEEP_DAILY) OFF_KEEP_DAILY="$v" ;; KEEP_WEEKLY) OFF_KEEP_WEEKLY="$v" ;;
+            KEEP_MONTHLY) OFF_KEEP_MONTHLY="$v" ;; GC) OFF_GC="$v" ;; VERIFY) OFF_VERIFY="$v" ;; START) OFF_START="$v" ;; END) break ;;
+        esac
+    done
+    touch "$LOG_FILE"; chmod 600 "$LOG_FILE"
+    echo "=== web-offsite-setup v${VERSION} ${OFF_NAME} $(date '+%F %T')" >> "$LOG_FILE"
+    off_setup_core
+}
+
+# The status of every offsite copy as JSON (--text: for people). The panel and the terminal both use this.
+off_status_py() {
+    cat <<'OFF_STATUS_PY_EOF'
+import glob, json, os, re, subprocess, sys, time
+OFF_DIR, PBM, DS_CFG = sys.argv[1], sys.argv[2], sys.argv[3]
+TEXT = len(sys.argv) > 4 and sys.argv[4] == "--text"
+
+
+def run(*a):
+    try:
+        return subprocess.run([PBM] + list(a), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=25, text=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def stores():
+    names, cur = set(), None
+    try:
+        for ln in open(DS_CFG):
+            m = re.match(r"datastore:\s*(\S+)", ln)
+            if m:
+                names.add(m.group(1))
+    except OSError:
+        pass
+    return names
+
+
+def free_gib(p):
+    while p and not os.path.isdir(p) and p != "/":
+        p = os.path.dirname(p)
+    try:
+        s = os.statvfs(p)
+        return int(s.f_bavail * s.f_frsize / 2**30)
+    except OSError:
+        return None
+
+
+items = []
+for f in sorted(glob.glob(os.path.join(OFF_DIR, "*.conf"))):
+    d = {}
+    try:
+        for ln in open(f):
+            m = re.match(r"^([A-Z_]+)='?(.*?)'?$", ln.strip())
+            if m:
+                d[m.group(1)] = m.group(2)
+    except OSError:
+        continue
+    if re.fullmatch(r"[a-z][a-z0-9-]{3,19}", d.get("NAME", "")) and d.get("MODE") in ("copy", "direct"):
+        items.append(d)
+tasks = []
+if items:
+    try:
+        tasks = json.loads(run("task", "list", "--all", "--limit", "300", "--output-format", "json") or "[]")
+    except ValueError:
+        tasks = []
+    tasks = [t for t in tasks if isinstance(t, dict)]
+    tasks.sort(key=lambda t: t.get("starttime", 0) or 0, reverse=True)
+have = stores()
+out = []
+for d in items:
+    n = d["NAME"]
+    if d["MODE"] == "copy":
+        want, label = (lambda t: t.get("worker_type") == "syncjob" and (n + "-sync") in str(t.get("worker_id", ""))), "copy"
+    else:
+        want, label = (lambda t: t.get("worker_type") == "backup" and str(t.get("worker_id", "")).startswith(n + ":")), "backup"
+    last = {"state": "never"}
+    for t in tasks:
+        if want(t):
+            st = t.get("status")
+            if t.get("endtime") in (None, 0) and st in (None, ""):
+                last = {"state": "running", "started": t.get("starttime")}
+            else:
+                state = "ok" if str(st).upper() == "OK" else ("warning" if str(st).upper().startswith("WARN") else "failed")
+                last = {"state": state, "started": t.get("starttime"), "ended": t.get("endtime"), "status": str(st)[:200]}
+            break
+    out.append({"name": n, "mode": d["MODE"], "bucket": d.get("BUCKET", ""), "host": d.get("HOST", ""), "source": d.get("SOURCE", ""),
+                "schedule": d.get("SCHEDULE", ""), "keep": d.get("KEEP", ""), "gc": d.get("GC", ""), "verify": d.get("VERIFY", ""), "cache": d.get("CACHE", ""), "cache_max_gib": d.get("CACHEMAX", ""),
+                "cache_free_gib": free_gib(d.get("CACHE", "")), "created": d.get("CREATED", ""), "datastore_present": n in have,
+                "last_what": label, "last": last})
+if TEXT:
+    if not out:
+        print("No offsite copy is set up by this tool.")
+    for o in out:
+        l = o["last"]
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(l["ended"])) if l.get("ended") else ""
+        print("%s  (%s)  bucket %s" % (o["name"], "copy of %s" % o["source"] if o["mode"] == "copy" else "direct to the bucket", o["bucket"]))
+        print("   last %s: %s %s" % (o["last_what"], l["state"], when))
+        if l.get("status") and l["state"] not in ("ok",):
+            print("   message: %s" % l["status"])
+        if o["mode"] == "copy":
+            print("   schedule: %s" % o["schedule"])
+        print("   keeps (daily/weekly/monthly): %s   garbage collection: %s   check of the copy: %s" % (o["keep"], o["gc"], o.get("verify", "?")))
+        print("   cache: %s  (%s GiB free)" % (o["cache"], o["cache_free_gib"]))
+        if not o["datastore_present"]:
+            print("   WARNING: the datastore %s is missing in PBS" % o["name"])
+else:
+    print(json.dumps(out))
+OFF_STATUS_PY_EOF
+}
+
+web_offsite_status() { off_status_py | python3 -I - "$OFF_DIR" "$OFF_PBM" "$DS_CFG" "${1:-}"; }
+
+# ---- the terminal side: pbs-menu > Drives > Offsite copy, or  pbs-post-install.sh --offsite
+off_pretty() {   # wraps long lines at the terminal width (hanging indent) and colours the plain OK / STEP / NOTE / FAILED lines of the engine
+    local w="${COLUMNS:-}"
+    [[ "$w" =~ ^[0-9]+$ ]] || w=$(tput cols 2>/dev/null || echo 80)
+    [[ "$w" -ge 50 ]] || w=50
+    awk -v w=$(( w - 4 )) '{
+        line=$0; ind=""
+        if (match(line, /^[A-Z]+  /)) ind="    "
+        else if (match(line, /^ +/)) ind=substr(line, 1, RLENGTH) "  "
+        first=1
+        while (length(line) > w) {
+            cut=w; while (cut > 20 && substr(line, cut, 1) != " ") cut--
+            if (cut <= 20) cut=w
+            print substr(line, 1, cut); line=ind substr(line, cut + 1); sub(/^ +$/, "", line)
+            if (first) first=0
+        }
+        print line; fflush()
+    }' | sed -u -e "s/^OK  /  ${GREEN}✔${NC} /" -e "s/^FAILED  /  ${RED}✘${NC} /" -e "s/^NOTE  /  ${YELLOW}·${NC} /" \
+           -e "s/^STEP  /  ${CYAN}»${NC} /" -e "s/^DRY  /  ${MAGENTA}·${NC} /"
+}
+
+off_defaults() {
+    OFF_NAME="b2-offsite"; OFF_MODE="copy"; OFF_SOURCE=""; OFF_SCHEDULE="02:00"
+    OFF_KEEP_DAILY=14; OFF_KEEP_WEEKLY=8; OFF_KEEP_MONTHLY=6; OFF_GC="sat 05:00"; OFF_VERIFY="monthly"; OFF_START=0
+    OFF_CACHE="/var/lib/pbs-s3-cache/${OFF_NAME}"; OFF_CACHE_MAX=""
+}
+
+off_cache_ask() {   # off_cache_ask FREE : the cache would go on a small disk - show the options. Returns 1 = stop and make the disk bigger first
+    local free="$1" items=() paths=() c=0 n p f
+    echo
+    panel_top "Space for the cache: only ${free} GiB free"
+    panel_line "PBS recommends ${OFF_REC_FREE_GIB}-128 GiB for the cache of the bucket. With less, PBS fetches data from Backblaze again,"
+    panel_line "which can cost download volume. It would go to ${WHITE}${OFF_CACHE}${NC}, on the disk of this server."
+    panel_line "Best: give the PBS VM a bigger disk (100-150 GB in total), or use another disk."
+    panel_bottom
+    items=("Keep ${OFF_CACHE} (${free} GiB free)|Works, but with less room than PBS recommends")
+    paths=("")
+    while read -r p f; do
+        [[ -n "$p" ]] || continue
+        items+=("Use ${p} (${f} GiB free)|On another disk with enough room")
+        paths+=("$p")
+    done < <(off_cache_choices "$OFF_NAME")
+    items+=("Type another folder|The folder must not be inside a datastore" "Stop here - I will make the disk bigger first|Nothing is changed")
+    menu_select c 0 "${items[@]}"
+    n=${#paths[@]}
+    if [[ $c -eq $n ]]; then
+        ask_input OFF_CACHE "Cache folder" "must not be inside a datastore" "$OFF_CACHE"
+    elif [[ $c -eq $(( n + 1 )) ]]; then
+        return 1
+    elif [[ $c -gt 0 ]]; then
+        OFF_CACHE="${paths[c]}"
+    fi
+    return 0
+}
+
+off_taken() {   # off_taken NAME : is the name already used by this server (setup file, datastore, endpoint, copy job)?
+    [[ -e "$(off_conf "$1")" ]] || off_ds_exists "$1" || off_has "s3 endpoint" "$1" || off_has sync-job "$1-sync"
+}
+off_auto_name() {   # off_auto_name SOURCE : a free name for a new setup: b2-offsite, else b2-<source>, else with -2, -3 ...
+    local src="${1:-}" base cand i=1
+    if ! off_taken b2-offsite; then echo "b2-offsite"; return 0; fi
+    base=$(printf '%s' "$src" | tr 'A-Z_.' 'a-z--' | tr -c 'a-z0-9-' '-' | sed 's/--*/-/g;s/^-//;s/-$//')
+    base="b2-${base:-offsite}"; base="${base:0:17}"; base="${base%-}"
+    cand="$base"
+    while off_taken "$cand" && [[ $i -lt 50 ]]; do i=$((i+1)); cand="${base}-${i}"; done
+    echo "$cand"
+}
+
+off_set_ask() {   # the questions of the setup. Four answers are needed; the rest has a default that is fine for most. Returns 1 when stopped.
+    local stores=() c=0 free
+    off_defaults
+    mapfile -t stores < <(off_local_stores)
+    echo
+    panel_top "In Backblaze first (one time)"
+    panel_line "1. Make a ${YELLOW}private bucket${NC}, with a name in ${YELLOW}small letters${NC} (B2 Cloud Storage > Buckets)."
+    panel_line "2. In its Lifecycle Settings choose ${YELLOW}Keep only the last version${NC} (else deleted data keeps costing storage)."
+    panel_line "3. Make an ${YELLOW}Application Key${NC} for ${YELLOW}this one bucket${NC}: Read and Write, with a tick in ${YELLOW}Allow List All Bucket Names${NC}."
+    panel_line "4. Write down the ${YELLOW}keyID${NC}, the ${YELLOW}applicationKey${NC} (shown once) and the bucket's ${YELLOW}Endpoint${NC}"
+    panel_line "   (like s3.eu-central-003.backblazeb2.com)."
+    panel_bottom
+    echo
+    panel_top "Free disk space on this server"
+    panel_line "PBS needs a temporary working area (the cache) on this server's disk. PBS recommends ${YELLOW}64-128 GiB${NC} free for it."
+    panel_line "Setting up a new PBS VM? Give it a ${YELLOW}100-150 GB${NC} system disk, or a second disk for the cache."
+    panel_bottom
+    echo
+    while true; do
+        ask_required OFF_BUCKET "Bucket name" "small letters (a-z), digits and - only, 6-50 characters"
+        off_valid_bucket "$OFF_BUCKET" && break
+        err "Not accepted: PBS only takes small letters (a-z), digits and -, 6-50 characters, not starting with b2-. If your bucket has capital letters, make a new bucket in Backblaze."
+    done
+    ask_required OFF_HOST "Endpoint" "copy it from the bucket details, e.g. s3.eu-central-003.backblazeb2.com"
+    OFF_HOST="${OFF_HOST#https://}"; OFF_HOST="${OFF_HOST%/}"
+    ask_required OFF_KEYID "keyID"
+    ask_secret OFF_APPKEY "applicationKey"
+    if [[ ${#stores[@]} -eq 0 ]]; then
+        echo "  ${RED}✘${NC} This server has no local datastore of its own to keep a backup of (the installer makes one, or you can add one in PBS). Only \"Create an offsite datastore in Backblaze\" is possible for now."
+        OFF_MODE="direct"
+    else
+        echo
+        echo "  ${WHITE}How should the offsite copy work?${NC}"
+        menu_select c 0 "Keep a backup of an existing datastore in the cloud (recommended)|Your backups stay where they are. A copy of them is sent to Backblaze, by default every night" \
+                        "Create an offsite datastore in Backblaze|Proxmox VE backs up straight into Backblaze. No other copy: slower, and a backup fails when the internet is down"
+        [[ $c -lt 0 ]] && c=0
+        if [[ $c -eq 1 ]]; then OFF_MODE="direct"; else OFF_MODE="copy"; fi
+    fi
+    if [[ "$OFF_MODE" == "copy" ]]; then
+        if [[ ${#stores[@]} -eq 1 ]]; then
+            OFF_SOURCE="${stores[0]}"
+            echo "  ${GREEN}✔${NC} Copying the datastore ${WHITE}${OFF_SOURCE}${NC}."
+        else
+            echo "  ${WHITE}Which datastore should be copied to Backblaze?${NC}"
+            menu_select c 0 "${stores[@]}"
+            [[ $c -lt 0 ]] && c=0
+            OFF_SOURCE="${stores[c]}"
+        fi
+    fi
+    if [[ "$OFF_MODE" == "copy" ]]; then
+        while true; do
+            ask_input OFF_SCHEDULE "At what time should the copy run every night?" "like 02:30; or type hourly, or 0/2:00 = every 2 hours" "$OFF_SCHEDULE"
+            [[ "$OFF_SCHEDULE" =~ ^[0-9]:[0-5][0-9]$ ]] && OFF_SCHEDULE="0${OFF_SCHEDULE}"
+            off_valid_copytime "$OFF_SCHEDULE" && break
+            err "Not accepted: use a time like 02:30, or hourly, or 0/2:00."
+            OFF_SCHEDULE="02:00"
+        done
+    fi
+    OFF_NAME=$(off_auto_name "${OFF_SOURCE:-}"); OFF_CACHE="/var/lib/pbs-s3-cache/${OFF_NAME}"
+    if [[ "$OFF_NAME" != "b2-offsite" ]]; then echo "  ${GREEN}✔${NC} This setup is called ${WHITE}${OFF_NAME}${NC} (b2-offsite is already in use)."; fi
+    free=$(off_free_gib "$OFF_CACHE"); free="${free:-0}"
+    if [[ "$free" -lt "$OFF_REC_FREE_GIB" ]]; then off_cache_ask "$free" || return 1; fi
+    free=$(off_free_gib "$OFF_CACHE"); OFF_CACHE_MAX=$(off_cache_cap "${free:-0}")
+    if ask_yn "Change the other settings (name, cache folder, cache size, how long to keep)? The defaults are fine for most." "" n; then
+        local oldname="$OFF_NAME"
+        while true; do
+            ask_input OFF_NAME "Name of the datastore" "4-20 characters: small letters, digits and -, starting with a letter" "$OFF_NAME"
+            if ! off_valid_name "$OFF_NAME"; then err "Not accepted: use 4-20 characters, small letters, digits and -, starting with a letter."; OFF_NAME="$oldname"; continue; fi
+            if [[ "$OFF_NAME" != "$oldname" ]] && off_taken "$OFF_NAME"; then err "The name ${OFF_NAME} is already used by this server. Choose another."; OFF_NAME="$oldname"; continue; fi
+            break
+        done
+        if [[ "$OFF_NAME" != "$oldname" && "$OFF_CACHE" == */"$oldname" ]]; then OFF_CACHE="${OFF_CACHE%/*}/${OFF_NAME}"; fi
+        ask_input OFF_CACHE "Cache folder" "needs ${OFF_REC_FREE_GIB}+ GiB free, and must not be inside a datastore" "$OFF_CACHE"
+        free=$(off_free_gib "$OFF_CACHE"); OFF_CACHE_MAX=$(off_cache_cap "${free:-0}")
+        ask_input OFF_CACHE_MAX "Largest size of the cache in GiB" "PBS removes the oldest cached data when it is full; keep it below the free space (${free:-0} GiB now)" "$OFF_CACHE_MAX"
+        ask_input OFF_KEEP_DAILY "Keep daily backups" "number" "$OFF_KEEP_DAILY"
+        ask_input OFF_KEEP_WEEKLY "Keep weekly backups" "number" "$OFF_KEEP_WEEKLY"
+        ask_input OFF_KEEP_MONTHLY "Keep monthly backups" "number" "$OFF_KEEP_MONTHLY"
+        ask_input OFF_GC "Clean-up (garbage collection) schedule" "" "$OFF_GC"
+        ask_input OFF_VERIFY "Check the copy in the bucket" "monthly = free (inside Backblaze's free download); weekly = about 4x the copy downloaded per month; off = never" "$OFF_VERIFY"
+    fi
+    if [[ "$OFF_MODE" == "copy" ]]; then
+        if ask_yn "Start the first copy right now? (otherwise it starts at the schedule: ${OFF_SCHEDULE})" "" n; then OFF_START=1; fi
+    fi
+}
+
+off_settings_ask() {   # off_settings_ask NAME : ask for the new values, starting from what is set now. 1 = stop
+    local n="$1" k mode
+    mode=$(off_conf_get "$n" MODE)
+    k=$(off_conf_get "$n" KEEP)
+    IFS=/ read -r OFF_KEEP_DAILY OFF_KEEP_WEEKLY OFF_KEEP_MONTHLY <<< "$k"
+    OFF_KEEP_DAILY="${OFF_KEEP_DAILY:-14}"; OFF_KEEP_WEEKLY="${OFF_KEEP_WEEKLY:-8}"; OFF_KEEP_MONTHLY="${OFF_KEEP_MONTHLY:-6}"
+    OFF_SCHEDULE=$(off_conf_get "$n" SCHEDULE); OFF_SCHEDULE="${OFF_SCHEDULE:-02:00}"
+    OFF_GC=$(off_conf_get "$n" GC); OFF_GC="${OFF_GC:-sat 05:00}"
+    OFF_VERIFY=$(off_conf_get "$n" VERIFY); OFF_VERIFY="${OFF_VERIFY:-monthly}"
+    echo
+    echo "  ${WHITE}Settings of ${n}${NC} ${DIM}(press Enter to keep a value)${NC}"
+    ask_input OFF_KEEP_DAILY "Prune: keep daily backups" "number" "$OFF_KEEP_DAILY"
+    ask_input OFF_KEEP_WEEKLY "Prune: keep weekly backups" "number" "$OFF_KEEP_WEEKLY"
+    ask_input OFF_KEEP_MONTHLY "Prune: keep monthly backups" "number" "$OFF_KEEP_MONTHLY"
+    if [[ "$mode" == "copy" ]]; then
+        ask_input OFF_SCHEDULE "Copy time every night" "like 02:30; or type hourly, or 0/2:00 = every 2 hours" "$OFF_SCHEDULE"
+    fi
+    ask_input OFF_GC "Garbage collection schedule" "" "$OFF_GC"
+    ask_input OFF_VERIFY "Verify" "monthly = free (inside Backblaze's free download); weekly = about 4x the copy downloaded per month; off = never" "$OFF_VERIFY"
+    echo "  ${DIM}The cache folder and its size limit are set when the datastore is created and cannot be changed here.${NC}"
+}
+
+off_pause() { echo; read -r -n 1 -s -p "  ${DIM}Press any key to continue...${NC}" _k || true; echo; }
+
+off_pick() {   # off_pick VAR : the name of the offsite copy to use (asks only when there is more than one). 1 = none set up
+    local __v="$1" names=() c=0
+    mapfile -t names < <(awk -F= '$1=="NAME"{gsub(/'\''/,"",$2); print $2}' "${OFF_DIR}"/*.conf 2>/dev/null)
+    if [[ ${#names[@]} -eq 0 ]]; then echo; echo "  No offsite copy is set up by this tool."; return 1; fi
+    if [[ ${#names[@]} -gt 1 ]]; then
+        echo "  ${WHITE}Which one?${NC}"
+        menu_select c 0 "${names[@]}"
+        if [[ $c -lt 0 ]]; then return 1; fi
+    fi
+    printf -v "$__v" '%s' "${names[c]}"
+}
+
+run_offsite() {
+    local c n was_dry dc=0
+    if [[ $EUID -ne 0 ]]; then echo "--offsite needs root. Run:  sudo $0 --offsite" >&2; return 2; fi
+    if [[ ${DRY_RUN:-0} -eq 0 && ( ! -t 0 || ! -t 1 ) ]]; then echo "--offsite is interactive - run it directly in a terminal." >&2; return 2; fi
+    if ! command -v "$OFF_PBM" >/dev/null 2>&1; then echo "This must run on the PBS server (proxmox-backup-manager was not found)." >&2; return 2; fi
+    INSTALL_STARTED=1
+    touch "$LOG_FILE"; chmod 600 "$LOG_FILE"
+    while true; do
+        printf '\033[2J\033[H'
+        render_banner
+        echo
+        panel_top "Offsite copy (Backblaze B2)"
+        panel_line "Keeps a second copy of your backups in a Backblaze B2 bucket."
+        panel_line "${DIM}Nothing in your local datastore is changed. Backblaze costs money: storage, plus download after the free allowance.${NC}"
+        panel_bottom
+        menu_select c 0 \
+            "Status|Is the copy running, and when did it last work" \
+            "Set up an offsite copy|Four questions, the rest is chosen for you" \
+            "Copy now|Start the copy job right now (copy setups only)" \
+            "Verify now|Read every backup back from the bucket and check it (downloads data)" \
+            "Change settings|Prune (how long to keep), copy time, garbage collection, verify plan" \
+            "Remove an offsite copy|Take the setup away from this server (your backups in the bucket are kept)" \
+            "Back"
+        case "$c" in
+            0) echo; web_offsite_status --text | sed 's/^/  /' || true; off_pause ;;
+            1)
+                if ! off_set_ask; then OFF_APPKEY=""; echo; echo "  Nothing was changed."; off_pause; continue; fi
+                echo
+                local pv sched_txt vtxt ltxt
+                was_dry=${DRY_RUN:-0}; DRY_RUN=1
+                pv=$(off_setup_core 2>&1 | grep -v '^DRY  ' || true)
+                DRY_RUN=$was_dry
+                if grep -q '^FAILED' <<< "$pv"; then
+                    printf '%s\n' "$pv" | grep -v '^STEP  ' | off_pretty || true
+                    echo; echo "  Nothing was changed. Fix the point above and set it up again."
+                    OFF_APPKEY=""; off_pause; continue
+                fi
+                echo "  ${WHITE}What will happen:${NC}"
+                if [[ "$OFF_MODE" == "copy" ]]; then
+                    if [[ "$OFF_SCHEDULE" =~ ^[0-9]{1,2}:[0-9]{2}$ ]]; then sched_txt="Every night at ${OFF_SCHEDULE}"; else sched_txt="On the schedule ${OFF_SCHEDULE}"; fi
+                    printf '%s\n' "NOTE  ${sched_txt}, new backups from ${CYAN}${OFF_SOURCE}${NC} are sent to the bucket ${CYAN}${OFF_BUCKET}${NC}. Nothing on ${CYAN}${OFF_SOURCE}${NC} is changed." | off_pretty
+                else
+                    printf '%s\n' "NOTE  A new datastore ${CYAN}${OFF_NAME}${NC} is created in the bucket ${CYAN}${OFF_BUCKET}${NC}. Proxmox VE can then back up to it directly (you add it as a storage in Proxmox VE yourself). Your other datastores are not touched." | off_pretty
+                fi
+                printf '%s\n' "$pv" | grep '^NOTE  ' | off_pretty || true
+                echo; echo "  ${WHITE}The steps, in this order:${NC}"
+                case "$OFF_VERIFY" in
+                    weekly) vtxt="Check the copy in the bucket every week (it downloads the data it checks)" ;;
+                    off)    vtxt="No automatic check of the copy (not recommended)" ;;
+                    *)      vtxt="Check the copy in the bucket once a month (it downloads the data it checks)" ;;
+                esac
+                if [[ "$OFF_MODE" == "copy" ]]; then ltxt="Create the copy job: new backups from ${CYAN}${OFF_SOURCE}${NC} are sent to the bucket (${sched_txt,,})"
+                else ltxt="Nothing more here: you add the datastore as a storage in Proxmox VE yourself"; fi
+                printf '    %s\n' "1. Connect this server to your Backblaze account" \
+                                   "2. Test that the bucket and the key work" \
+                                   "3. Create the datastore ${CYAN}${OFF_NAME}${NC} in the bucket (local cache folder: ${CYAN}${OFF_CACHE}${NC}, at most ${CYAN}${OFF_CACHE_MAX} GiB${NC})" \
+                                   "4. Clean up old backups in the bucket: keep ${OFF_KEEP_DAILY} daily, ${OFF_KEEP_WEEKLY} weekly and ${OFF_KEEP_MONTHLY} monthly" \
+                                   "5. ${vtxt}" \
+                                   "6. ${ltxt}" | off_pretty
+                if [[ $was_dry -eq 1 ]]; then
+                    echo; echo "  ${WHITE}The exact commands (--dry-run):${NC}"; DRY_RUN=1; off_setup_core 2>&1 | grep '^\(STEP\|DRY\)  ' | off_pretty || true; DRY_RUN=$was_dry
+                    OFF_APPKEY=""; off_pause; continue
+                fi
+                echo
+                if ask_yn "Go ahead and set it up?" "" n; then
+                    off_setup_core 2>&1 | off_pretty || true
+                else
+                    echo "  Nothing was changed."
+                fi
+                OFF_APPKEY=""
+                off_pause ;;
+            2) if off_pick n; then echo; off_sync_core "$n" 2>&1 | off_pretty || true; fi; off_pause ;;
+            3) if off_pick n; then
+                   echo
+                   if ask_yn "Verify ${n} now? PBS downloads every backup in the bucket to check it: about the size of the whole copy (free up to 3x what is stored per month, then 0.01 USD/GB). A big copy takes a long time." "" n; then
+                       echo; off_verify_core "$n" 2>&1 | off_pretty || true
+                   else
+                       echo "  Nothing was started."
+                   fi
+               fi
+               off_pause ;;
+            4) if off_pick n; then
+                   if off_settings_ask "$n"; then
+                       echo
+                       if ask_yn "Save these changes to ${n}?" "" y; then
+                           echo; off_settings_core "$n" 2>&1 | off_pretty || true
+                       else
+                           echo "  Nothing was changed."
+                       fi
+                   fi
+               fi
+               off_pause ;;
+            5) if off_pick n; then
+                   echo
+                   if ask_yn "Remove ${n} from this server? Your backups in the Backblaze bucket are NOT deleted." "danger" n; then
+                       local cdir; cdir=$(off_conf_get "$n" CACHE); dc=0
+                       if [[ -d "$cdir" ]] && off_cache_deletable "$n" "$cdir"; then
+                           echo
+                           if ask_yn "Also delete the local cache folder ${cdir} ($(du -sh "$cdir" 2>/dev/null | cut -f1))? It only holds temporary copies of what is in the bucket." "" y; then dc=1; fi
+                       fi
+                       off_remove_core "$n" "$dc" 2>&1 | off_pretty || true
+                   else
+                       echo "  Nothing was changed."
+                   fi
+               fi
+               off_pause ;;
+            *) return 0 ;;
+        esac
+    done
+}
 usage() {
     cat <<EOF
 PBS Post-Install v${VERSION}
@@ -10317,6 +11383,7 @@ PBS Post-Install v${VERSION}
                                      (only the monitor script is replaced, nothing else is touched)
   ./pbs-post-install.sh --web        browser guide (the same installation in 4 steps with progress)
   ./pbs-post-install.sh --panel      control panel in your browser: live overview, drives menu, safe buttons
+  ./pbs-post-install.sh --offsite    offsite copy of your backups to Backblaze B2 (add --dry-run to just look)
   ./pbs-post-install.sh --uninstall  remove everything this installer set up (backups on the Synology stay)
   ./pbs-post-install.sh --dry-run    add to the installer, --add-drive, --remove-drive, --refresh-monitor or --uninstall:
                                      shows what would happen and changes nothing
@@ -10336,8 +11403,9 @@ EOF
 # Start menu: terminal or browser (only when started by hand without options)
 # ---------------------------------------------------------------------------
 choose_mode() {
-    local ans have_py=1
+    local ans have_py=1 have_pbs=1
     command -v python3 >/dev/null 2>&1 || have_py=0
+    command -v proxmox-backup-manager >/dev/null 2>&1 || have_pbs=0
     while true; do
         printf '\033[H\033[2J\033[3J'
         echo
@@ -10355,6 +11423,20 @@ choose_mode() {
             panel_line "${DIM}2  Web guide - not available: this server has no Python 3${NC}"
         fi
         panel_blank
+        if [[ $have_py -eq 1 && $have_pbs -eq 1 ]]; then
+            panel_line "${CYAN}3${NC}  ${WHITE}Control panel${NC}  ${DIM}(for a server that is already set up)${NC}"
+            panel_line "   ${DIM}Live overview in your browser: space, drives, services, safe buttons.${NC}"
+        else
+            panel_line "${DIM}3  Control panel - not available yet: needs Python 3 and Proxmox Backup Server${NC}"
+        fi
+        panel_blank
+        if [[ $have_pbs -eq 1 ]]; then
+            panel_line "${CYAN}4${NC}  ${WHITE}Offsite copy${NC}  ${DIM}(Backblaze B2)${NC}"
+            panel_line "   ${DIM}A second copy of your backups in the cloud. Set up, check or remove it.${NC}"
+        else
+            panel_line "${DIM}4  Offsite copy - not available yet: needs Proxmox Backup Server${NC}"
+        fi
+        panel_blank
         panel_line "${CYAN}q${NC}  ${WHITE}Quit${NC}"
         panel_blank
         panel_bottom
@@ -10368,6 +11450,18 @@ choose_mode() {
                     local rc=0
                     run_web || rc=$?
                     exit "$rc"
+                fi ;;
+            3|p|P)
+                if [[ $have_py -eq 1 && $have_pbs -eq 1 ]]; then
+                    printf '\033[H\033[2J\033[3J'
+                    local rc=0
+                    run_panel || rc=$?
+                    exit "$rc"
+                fi ;;
+            4|o|O)
+                if [[ $have_pbs -eq 1 ]]; then
+                    printf '\033[H\033[2J\033[3J'
+                    run_offsite || true    # its own menu has Back: return to this menu
                 fi ;;
             q|Q) exit 0 ;;
         esac
@@ -10383,8 +11477,8 @@ main() {
     set -- "${rest[@]}"
     if [[ $DRY_RUN -eq 1 ]]; then
         case "${1:-}" in
-            ""|--add-drive|--remove-drive|--uninstall|--refresh-monitor) ;;
-            *) echo "--dry-run works with: (no option), --add-drive, --remove-drive, --refresh-monitor and --uninstall" >&2; exit 2 ;;
+            ""|--add-drive|--remove-drive|--uninstall|--refresh-monitor|--offsite) ;;
+            *) echo "--dry-run works with: (no option), --add-drive, --remove-drive, --refresh-monitor, --offsite and --uninstall" >&2; exit 2 ;;
         esac
         echo "DRY RUN: nothing on this server will be changed." >&2
     fi
@@ -10407,6 +11501,41 @@ main() {
             ;;
         --panel)
             run_panel || rc=$?
+            exit "$rc"
+            ;;
+        --offsite)
+            run_offsite || rc=$?
+            exit "$rc"
+            ;;
+        --web-offsite-setup)
+            web_offsite_setup || rc=$?
+            exit "$rc"
+            ;;
+        --web-offsite-sync)
+            WEB_MODE=1
+            off_sync_core "${2:-}" || rc=$?
+            exit "$rc"
+            ;;
+        --web-offsite-verify)
+            WEB_MODE=1
+            off_verify_core "${2:-}" || rc=$?
+            exit "$rc"
+            ;;
+        --web-offsite-settings)
+            web_offsite_settings || rc=$?
+            exit "$rc"
+            ;;
+        --web-offsite-remove)
+            WEB_MODE=1
+            off_remove_core "${2:-}" "$([[ "${3:-}" == "delcache" ]] && echo 1 || echo 0)" || rc=$?
+            exit "$rc"
+            ;;
+        --web-offsite-status)
+            web_offsite_status "${2:-}" || rc=$?
+            exit "$rc"
+            ;;
+        --web-offsite-cache)
+            web_offsite_cache || rc=$?
             exit "$rc"
             ;;
         --web-add)
