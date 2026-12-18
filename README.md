@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="social-preview.png" alt="Proxmox Backup Server Synology iSCSI post-install: CHAP, self-healing mount, live login dashboard, one-key self-update" width="100%">
+<img src="images/social-preview.png" alt="Proxmox Backup Server Synology iSCSI post-install: CHAP, self-healing mount, live login dashboard, one-key self-update" width="100%">
 
 # Proxmox Backup Server · Synology iSCSI Post-Install
 
@@ -15,7 +15,7 @@
 ![synology](https://img.shields.io/badge/Synology-iSCSI%20%2B%20CHAP-b5b5b5?style=for-the-badge)
 ![license](https://img.shields.io/badge/license-MIT-yellow?style=for-the-badge)
 
-<img src="demo.gif" alt="Demo of the pbs-menu: dashboard, Drives submenu" width="760">
+<img src="images/demo.gif" alt="Demo of the pbs-menu: dashboard, Drives submenu" width="760">
 
 <sub>Demo with simulated data (example IP and drive names), not a real server.</sub>
 
@@ -223,11 +223,11 @@ If the server has no Python 3, the *Web guide* choice is not offered; use the te
 
 <div align="center">
 
-<img src="webguide-synology.png" alt="Web guide: the Synology page with the targets found on the NAS and the CHAP login" width="760">
+<img src="images/webguide-synology.png" alt="Web guide: the Synology page with the targets found on the NAS and the CHAP login" width="760">
 
-<img src="webguide-lun.png" alt="Web guide: the LUN that was found, and the filesystem choice" width="760">
+<img src="images/webguide-lun.png" alt="Web guide: the LUN that was found, and the filesystem choice" width="760">
 
-<img src="webguide-install.png" alt="Web guide: the installation in four parts, each marked done" width="760">
+<img src="images/webguide-install.png" alt="Web guide: the installation in four parts, each marked done" width="760">
 
 <sub>Screenshots from a test server with simulated data (example names and sizes), not a real backup server.</sub>
 
@@ -268,9 +268,9 @@ Run `./pbs-post-install.sh --panel`. Like the web guide it prints a link such as
 
 <div align="center">
 
-<img src="panel-overview.png" alt="Control panel: server, datastores, services and an iSCSI drive card with space ring and graphs" width="760">
+<img src="images/panel-overview.png" alt="Control panel: server, datastores, services and an iSCSI drive card with space ring and graphs" width="760">
 
-<img src="panel-drives-menu.png" alt="Control panel: the Drives menu with details, add, CHAP login, remove and update the monitors" width="760">
+<img src="images/panel-drives-menu.png" alt="Control panel: the Drives menu with details, add, CHAP login, remove and update the monitors" width="760">
 
 <sub>Screenshots from a test server (example names and sizes), not a real backup server.</sub>
 
@@ -298,7 +298,7 @@ If you are unsure, take the first one.
 
 <div align="center">
 
-<img src="offsite-choose-way.png" alt="Terminal: How should the offsite copy work? Keep a backup of an existing datastore in the cloud, or create an offsite datastore in Backblaze" width="760">
+<img src="images/offsite-choose-way.png" alt="Terminal: How should the offsite copy work? Keep a backup of an existing datastore in the cloud, or create an offsite datastore in Backblaze" width="760">
 
 <sub>The choice in the terminal. The control panel has the same choice under Advanced. Screenshots are from a test server.</sub>
 
@@ -328,9 +328,9 @@ Both ask for the same things and do the same steps:
 
 <div align="center">
 
-<img src="offsite-start-menu.png" alt="Terminal: the installer start menu with Control panel and Offsite copy" width="640">
+<img src="images/offsite-start-menu.png" alt="Terminal: the installer start menu with Control panel and Offsite copy" width="640">
 
-<img src="offsite-terminal-plan.png" alt="Terminal: the plan with the six steps before you confirm" width="760">
+<img src="images/offsite-terminal-plan.png" alt="Terminal: the plan with the six steps before you confirm" width="760">
 
 <sub>The start menu (choose 4, Offsite copy) and the plan you confirm in the terminal.</sub>
 
@@ -338,9 +338,9 @@ Both ask for the same things and do the same steps:
 
 <div align="center">
 
-<img src="offsite-panel-setup.png" alt="Control panel: Set up an offsite copy, with bucket, endpoint, keyID and applicationKey" width="600">
+<img src="images/offsite-panel-setup.png" alt="Control panel: Set up an offsite copy, with bucket, endpoint, keyID and applicationKey" width="600">
 
-<img src="offsite-panel-advanced.png" alt="Control panel: the Advanced part with cache folder and size, copy time, verify and keep numbers" width="600">
+<img src="images/offsite-panel-advanced.png" alt="Control panel: the Advanced part with cache folder and size, copy time, verify and keep numbers" width="600">
 
 <sub>The same setup in the control panel. The yellow warning is because this test server has only 22 GiB free.</sub>
 
@@ -372,9 +372,9 @@ The terminal menu and the panel card do the same things:
 
 <div align="center">
 
-<img src="offsite-panel-card.png" alt="Control panel: the Offsite copy card with last copy OK and the buttons Copy now, Verify now, Change settings and Remove" width="760">
+<img src="images/offsite-panel-card.png" alt="Control panel: the Offsite copy card with last copy OK and the buttons Copy now, Verify now, Change settings and Remove" width="760">
 
-<img src="offsite-terminal-menu.png" alt="Terminal: the Offsite copy menu with Status, Set up, Copy now, Verify now, Change settings, Remove and Back" width="760">
+<img src="images/offsite-terminal-menu.png" alt="Terminal: the Offsite copy menu with Status, Set up, Copy now, Verify now, Change settings, Remove and Back" width="760">
 
 <sub>The Offsite copy card in the control panel, and the same menu in the terminal.</sub>
 
@@ -390,9 +390,9 @@ The terminal menu and the panel card do the same things:
 
 <div align="center">
 
-<img src="offsite-panel-settings.png" alt="Control panel: Change the settings of the offsite copy" width="520">
+<img src="images/offsite-panel-settings.png" alt="Control panel: Change the settings of the offsite copy" width="520">
 
-<img src="offsite-panel-verify.png" alt="Control panel: Verify now asks first and explains the download" width="700">
+<img src="images/offsite-panel-verify.png" alt="Control panel: Verify now asks first and explains the download" width="700">
 
 <sub>Change settings, and the question before a Verify now.</sub>
 
@@ -406,7 +406,7 @@ These use PBS's own words: *Verify* reads the backups back and checks them, *Pru
 
 <div align="center">
 
-<img src="offsite-terminal-remove.png" alt="Terminal: Remove an offsite copy, with the local cache folder and the empty pbs-s3-cache folder deleted" width="760">
+<img src="images/offsite-terminal-remove.png" alt="Terminal: Remove an offsite copy, with the local cache folder and the empty pbs-s3-cache folder deleted" width="760">
 
 <sub>Remove in the terminal: nothing in the bucket or in your own datastore is touched.</sub>
 
