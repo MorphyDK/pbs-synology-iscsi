@@ -7,7 +7,7 @@
 # 
 # Thanks to Derek Seaman's Tech Blog who inspired me to make this.
 #
-# Version 1.16.0  18/12-2026
+# Version 1.16.1  21/12-2026
 # Author MorphyDK
 # License MIT
 #
@@ -32,7 +32,7 @@
 set -eE
 export LC_ALL=C.UTF-8
 
-VERSION="1.16.0"
+VERSION="1.16.1"
 LOG_FILE="/var/log/pbs-post-install.log"
 FS_LABEL="pbs-data"
 FOUR_TIB=4398046511104
@@ -3837,6 +3837,9 @@ render_help() {
     kv "Dashboard" "pbs-motd"
     kv "Live view" "pbs-motd --watch   ${DIM}(refreshes every 3 seconds, q quits)${NC}"
     kv "This page" "pbs-help"
+    kv "Control panel" "pbs-post-install.sh --panel   ${DIM}(or p in the menu)${NC}"
+    kv "Web guide" "pbs-post-install.sh --web-add   ${DIM}(or w in the menu)${NC}"
+    kv "Offsite copy" "pbs-post-install.sh --offsite   ${DIM}(or o in the menu)${NC}"
     panel_bottom
     echo
     panel_top "Connection to the Synology"
@@ -4044,7 +4047,10 @@ drive_tool() {   # runs the installer full-screen (it draws its own screens), th
     term_reset
     printf '\e[2J\e[H'
     if [ -x "$INSTALLER" ]; then
+        # the browser tools run until you close them. Ctrl+C must stop only them, not this menu
+        case "$1" in --panel|--web-add) trap ':' INT ;; esac
         "$INSTALLER" "$1" || true
+        trap 'term_reset; exit 0' INT
     else
         echo "  ${YELLOW}The installer copy (${INSTALLER}) was not found - run: pbs-motd --update-installer${NC}"
     fi
@@ -4473,14 +4479,14 @@ menu_cards() {   # one small drive icon + status per LUN
     done
 }
 
-# menu_grid: four groups (rows) of three items. Arrows move, Enter chooses, a number or letter is a
-# shortcut, q / Esc leaves. Result: the item number 0-11 in GRID_SEL.
+# menu_grid: five groups (rows) of three items. Arrows move, Enter chooses, a number or letter is a
+# shortcut, q / Esc leaves. Result: the item number 0-14 in GRID_SEL.
 GRID_SEL=0
 menu_grid() {
     local sel="$1" r c i w k rest rc cols_w0=0 cols_w1=0 cols_w2=0 gl gap=2 cell txt pad
-    local -a keys=(1 2 3 4 5 6 7 8 9 0 s q)
+    local -a keys=(1 2 3 4 5 6 7 8 9 p w o 0 s q)
     local -a labels=("Live view" "Drives menu" "Storage" "Health check" "Check & repair" "Monitor log" \
-                     "Services" "System updates" "Installer" "Help" "Settings" "Back to shell")
+                     "Services" "System updates" "Installer" "Control panel" "Web guide" "Offsite copy" "Help" "Settings" "Back to shell")
     local -a hints=(
         "The dashboard, refreshing every ${REFRESH_SECS} seconds"
         "Drive details, add a drive, CHAP login, remove a drive"
@@ -4491,12 +4497,15 @@ menu_grid() {
         "Status of PBS, iSCSI and cron - restart PBS"
         "Check for updates and install them - advises a reboot after kernel updates"
         "Newer version of this installer / login screen on GitHub"
+        "Live overview in your browser, with safe buttons - shows a link to open (closes itself when idle)"
+        "Connect one more drive in your browser, step by step"
+        "A second copy of your backups in Backblaze B2 - set up, check, copy now, remove"
         "The commands you will need"
         "Login style, update question, installer check, auto-install"
         "Leave the menu"
     )
-    local -a badge=() bcol=() groups=("WATCH" "CHECK" "SYSTEM" "OTHER")
-    for (( i = 0; i < 12; i++ )); do badge[i]=""; bcol[i]=""; done
+    local -a badge=() bcol=() groups=("WATCH" "CHECK" "SYSTEM" "TOOLS" "OTHER")
+    for (( i = 0; i < 15; i++ )); do badge[i]=""; bcol[i]=""; done
     if [ "${MENU_PROB:-0}" -gt 0 ]; then badge[1]="[!]"; bcol[1]="$RED"; badge[4]="[!]"; bcol[4]="$RED"; fi
     if [ "$SVC_OK" -eq 0 ]; then badge[6]="[!]"; bcol[6]="$RED"; fi
     if [ "${UPD_N:-0}" -gt 0 ]; then badge[7]="[${UPD_N}]"; bcol[7]="$ALERT"
@@ -4504,7 +4513,7 @@ menu_grid() {
     if [ "$REL_NEW" -eq 1 ]; then badge[8]="[NEW]"; bcol[8]="$ALERT"; hints[8]="v${REL_LATEST} is available - install it here"; fi
 
     # column widths from the widest cell (label + badge), so the arrows line up
-    for (( i = 0; i < 12; i++ )); do
+    for (( i = 0; i < 15; i++ )); do
         w=$(( ${#keys[i]} + 1 + ${#labels[i]} + ${#badge[i]} + ( ${#badge[i]} > 0 ? 1 : 0 ) + 2 ))
         case $(( i % 3 )) in
             0) [ "$w" -gt "$cols_w0" ] && cols_w0=$w ;;
@@ -4520,9 +4529,9 @@ menu_grid() {
     printf '\e[?25l'
     local first=1
     while true; do
-        [ "$first" -eq 0 ] && printf '\e[6A'
+        [ "$first" -eq 0 ] && printf '\e[7A'
         first=0
-        for (( r = 0; r < 4; r++ )); do
+        for (( r = 0; r < 5; r++ )); do
             printf '\r\e[K  '
             [ "$gl" -gt 0 ] && printf '%s%-*s%s' "$DIM" "$gl" "${groups[r]}" "$NC"
             for (( c = 0; c < 3; c++ )); do
@@ -4546,21 +4555,21 @@ menu_grid() {
         k=""
         IFS= read -rsn1 k
         rc=$?
-        [ "$rc" -ne 0 ] && { sel=11; break; }
+        [ "$rc" -ne 0 ] && { sel=14; break; }
         if [ "$k" = $'\e' ]; then
             rest=""
             IFS= read -rsn2 -t 0.05 rest || true
             case "$rest" in
-                '[A'|'OA') sel=$(( (sel + 9) % 12 )) ;;
-                '[B'|'OB') sel=$(( (sel + 3) % 12 )) ;;
+                '[A'|'OA') sel=$(( (sel + 12) % 15 )) ;;
+                '[B'|'OB') sel=$(( (sel + 3) % 15 )) ;;
                 '[C'|'OC') sel=$(( sel / 3 * 3 + (sel % 3 + 1) % 3 )) ;;
                 '[D'|'OD') sel=$(( sel / 3 * 3 + (sel % 3 + 2) % 3 )) ;;
-                '')        sel=11; break ;;
+                '')        sel=14; break ;;
             esac
             continue
         fi
         if [ -z "$k" ]; then break; fi                       # Enter
-        for (( i = 0; i < 12; i++ )); do
+        for (( i = 0; i < 15; i++ )); do
             if [ "${k,,}" = "${keys[i]}" ]; then sel=$i; break 2; fi
         done
     done
@@ -4590,8 +4599,11 @@ menu_main() {
             7) do_update ;;
             8) installer_update
                if [ "$UPDATED" -eq 1 ]; then press_key; exec /usr/local/sbin/pbs-motd --menu; fi ;;
-            9) page_run render_help ;;
-            10) screen_settings; continue ;;
+            9) drive_tool --panel; continue ;;
+            10) drive_tool --web-add; continue ;;
+            11) drive_tool --offsite; continue ;;
+            12) page_run render_help ;;
+            13) screen_settings; continue ;;
             *) break ;;
         esac
         press_key

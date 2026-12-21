@@ -8,7 +8,7 @@
 
 *Plain shell menus · CHAP · ext4 or XFS · keeps your data · repairs itself · live login dashboard · browser control panel · one-key self-update*
 
-![version](https://img.shields.io/badge/version-1.16.0-2f81f7?style=for-the-badge)
+![version](https://img.shields.io/badge/version-1.16.1-2f81f7?style=for-the-badge)
 ![debian](https://img.shields.io/badge/Debian-13%20trixie-d70a53?style=for-the-badge&logo=debian&logoColor=white)
 ![pbs](https://img.shields.io/badge/Proxmox%20Backup%20Server-4.x-e57000?style=for-the-badge)
 ![bash](https://img.shields.io/badge/Bash-5.x-4eaa25?style=for-the-badge&logo=gnubash&logoColor=white)
@@ -538,6 +538,7 @@ In the **live dashboard** a key bar at the bottom shows what you can do: `m` men
   WATCH     1 Live view      2 Drives             3 Storage
   CHECK     4 Health check   5 Check & repair     6 Monitor log
   SYSTEM    7 Services       8 System updates [3] 9 Installer [NEW]
+  TOOLS     p Control panel  w Web guide          o Offsite copy
   OTHER     0 Help           s Settings           q Back to shell
 ```
 
@@ -548,6 +549,7 @@ Move with the arrow keys and press Enter, or press the number or letter of an it
 | **Watch** | 1 Live view · 2 Drives ([submenu](#drives-add-and-remove)) · 3 Storage & datastore |
 | **Check** | 4 Health check (the full `--status`) · 5 Check & repair now · 6 Monitor log |
 | **System** | 7 Services (status, restart PBS) · 8 System updates (check, install, reboot advice) · 9 Installer update |
+| **Tools** | p Control panel (live overview in your browser, shows a link) · w Web guide (add one more drive in your browser) · o Offsite copy (Backblaze B2: set up, check, copy now, remove). Ctrl+C closes only the browser tool and brings you back to the menu |
 | **Other** | 0 Help · key commands · s Settings (login style, update question, installer check, auto-install, refresh speed) · q Back to the shell |
 
 Badges next to an item: red `[!]` on *Drives* and *Check & repair* when a drive has a problem, on *Services* when PBS is not running; `[3]` or `[reboot]` on *System updates*; `[NEW]` on *Installer*.
