@@ -7,7 +7,7 @@
 # 
 # Thanks to Derek Seaman's Tech Blog who inspired me to make this.
 #
-# Version 1.16.1  21/12-2026
+# Version 1.17.0  22/12-2026
 # Author MorphyDK
 # License MIT
 #
@@ -24,7 +24,7 @@
 #         ./pbs-post-install.sh --dry-run    with the installer, --add-drive, --remove-drive, --refresh-monitor or --uninstall: change nothing
 #         ./pbs-post-install.sh --motd       install / update only the login screen
 #         ./pbs-post-install.sh --motd-remove  remove the login screen again
-#         ./pbs-post-install.sh --motd-update  silent update of the login screen, keeps settings
+#         ./pbs-post-install.sh --motd-update  install this file as the login screen, keeps settings
 #         ./pbs-post-install.sh --help
 #
 # What changed in each version: https://github.com/MorphyDK/pbs-synology-iscsi/releases
@@ -32,7 +32,7 @@
 set -eE
 export LC_ALL=C.UTF-8
 
-VERSION="1.16.1"
+VERSION="1.17.0"
 LOG_FILE="/var/log/pbs-post-install.log"
 FS_LABEL="pbs-data"
 FOUR_TIB=4398046511104
@@ -3679,6 +3679,107 @@ list_datastores() {
     ' "$DS_CFG" 2>/dev/null
 }
 
+# jobs_check: did the last run of every PBS job go well? Reads PBS' own task archive, changes nothing.
+# Prints  LEVEL|KIND|WHAT|AGE_SECONDS|OFFSITE|STATUS   LEVEL: bad (failed), warn (stopped running) or ok (offsite setups only)
+# Only things that still exist count (a removed datastore or job is no longer a problem), and only the newest run of each.
+# (The login screen and the installer both have this function: keep the two copies identical.)
+jobs_check() {
+    local dir="${TASK_DIR:-/var/log/proxmox-backup/tasks}" cfg="${PBS_CFG_DIR:-/etc/proxmox-backup}"
+    local off="${OFF_DIR:-/var/lib/pbs-post-install/offsite}" f k n m
+    [ -r "$dir/archive" ] || return 0
+    {
+        for k in datastore sync; do
+            sed -n "s/^[a-z][a-z0-9-]*:[[:space:]]*\([^[:space:]]*\).*/cfg $k \1/p" "$cfg/$k.cfg" 2>/dev/null
+        done
+        for f in "$off"/*.conf; do
+            [ -r "$f" ] || continue
+            n=$(sed -n "s/^NAME='*\([a-z0-9-]*\)'*\$/\1/p" "$f" | head -n 1)
+            m=$(sed -n "s/^MODE='*\([a-z]*\)'*\$/\1/p" "$f" | head -n 1)
+            [ -n "$n" ] && echo "off $n ${m:-copy} $(stat -c %Y "$f" 2>/dev/null || echo 0)"
+        done
+        sed -n 's/^UPID:/run UPID:/p' "$dir/active" 2>/dev/null
+        echo "--"
+        tail -n 3000 "$dir/archive"
+    } | awk -v now="$(date +%s)" '
+        function hex(s,   i, v) { v = 0; s = tolower(s); for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return v }
+        function dec(s,   r, i) {   # the worker id in a UPID is escaped: "-" is "/", "\x2d" is "-"
+            r = ""
+            while (length(s) > 0) {
+                if (substr(s, 1, 2) == "\\x") { i = hex(substr(s, 3, 2)); r = r (i > 31 && i < 127 ? sprintf("%c", i) : "?"); s = substr(s, 5) }
+                else { r = r (substr(s, 1, 1) == "-" ? "/" : substr(s, 1, 1)); s = substr(s, 2) }
+            }
+            return r
+        }
+        function job(kind, id,   i) {   # the configured job this task belongs to ("" = the job does not exist any more)
+            for (i = 1; i <= nj[kind]; i++) if (index(":" id ":", ":" jobs[kind, i] ":")) return jobs[kind, i]
+            return ""
+        }
+        function offname(c, store, what,   i) { for (i = 1; i <= no; i++) if (store == on[i] || (c == "copy job" && what == on[i] "-sync")) return on[i]; return "" }
+        !body && $0 == "--" { body = 1; next }
+        !body && $1 == "cfg" { if ($2 == "datastore") have[$3] = 1; else jobs[$2, ++nj[$2]] = $3; next }
+        !body && $1 == "off" { on[++no] = $2; mode[$2] = $3; since[$2] = $4; next }
+        !body && $1 == "run" { split($2, a, ":"); if (a[7] == "syncjob") running[job("sync", dec(a[8]))] = 1; next }
+        !body { next }
+        /^UPID:/ {
+            split($1, a, ":"); t = a[7]; id = dec(a[8]); lines++
+            if ($2 !~ /^[0-9A-Fa-f]+$/) next
+            end = hex($2); if (!first) first = end
+            st = $3; for (i = 4; i <= NF; i++) st = st " " $i
+            gsub(/[|]/, "/", st); gsub(/[[:cntrl:]]/, " ", st)
+            store = id; sub(/:.*/, "", store)
+            if (t == "backup")                                   { c = "backup"; what = id; key = c id }
+            else if (t == "garbage_collection")                  { c = "garbage collection"; what = store; key = c store }
+            else if (t == "verificationjob" || t == "verify")    { c = "verify"; what = store; key = c store }
+            else if (t == "prunejob")                            { c = "prune job"; what = store; key = c id }
+            else if (t == "syncjob")                             { c = "copy job"; what = job("sync", id); store = ""; key = c what }
+            else next
+            if (what == "") next
+            if (store != "" && !(store in have)) next
+            if (!(key in kind)) order[++nk] = key
+            kind[key] = c; name[key] = what; at[key] = end; stat[key] = st; ofs[key] = offname(c, store, what)
+        }
+        END {
+            for (i = 1; i <= nk; i++) {
+                k = order[i]; age = now - at[k]; if (age < 0) age = 0
+                if (stat[k] ~ /^(OK|WARNINGS)/) continue
+                if (age > (kind[k] == "backup" ? 7 : 35) * 86400) continue      # an old guest or an old one-off: not news any more
+                gsub(/[|]/, "/", name[k])
+                printf "bad|%s|%s|%d|%s|%s\n", kind[k], name[k], age, ofs[k], substr(stat[k], 1, 160)
+                if (ofs[k] != "") trouble[ofs[k]] = 1
+            }
+            for (i = 1; i <= no; i++) {
+                n = on[i]
+                if (!(n in have)) { printf "bad|datastore|%s|0|%s|missing in PBS\n", n, n; continue }
+                if (n in trouble) continue
+                k = "copy job" n "-sync"
+                if (mode[n] == "copy" && !((n "-sync") in running)) {
+                    if (k in kind) { if (now - at[k] > 2 * 86400) { printf "warn|copy job|%s|%d|%s|has not run for more than 2 days\n", n "-sync", now - at[k], n; continue } }
+                    else if (now - since[n] > 2 * 86400 && (lines < 3000 || now - first > 2 * 86400)) { printf "warn|copy job|%s|%d|%s|has not run for more than 2 days\n", n "-sync", now - since[n], n; continue }
+                    else continue
+                }
+                if (mode[n] != "copy" || (k in kind)) printf "ok|copy|%s|0|%s|OK\n", n, n
+            }
+        }'
+}
+
+jobs_panel_lines() {   # one red (or yellow) line per job that did not go well; counts into PROBLEMS / WARNINGS
+    local lv kind what age_s _off st n=0
+    while IFS='|' read -r lv kind what age_s _off st; do
+        case "$lv" in bad|warn) ;; *) continue ;; esac
+        n=$(( n + 1 ))
+        if [ "$n" -gt 5 ]; then      # still counted, but not all printed
+            if [ "$lv" = bad ]; then PROBLEMS=$(( PROBLEMS + 1 )); else WARNINGS=$(( WARNINGS + 1 )); fi
+            continue
+        fi
+        if [ "$lv" = warn ]; then st_warn "Not running" "${kind} ${what} ${DIM}·${NC} ${YELLOW}${st}"
+        elif [ "$kind" = datastore ]; then st_bad "Offsite copy" "datastore ${what} is ${st}"
+        else st_bad "Failed" "${kind} ${what}${NC}  ${DIM}$(age "$age_s") · $(trunc "$st" 44)${NC}"; fi
+    done < <(jobs_check)
+    [ "$n" -gt 5 ] && kv "" "${RED}and $(( n - 5 )) more${NC}"
+    [ "$n" -gt 0 ] && kv "" "${DIM}PBS web UI › Administration › Tasks. Clears when the next run is OK.${NC}"
+    return 0
+}
+
 panel_datastore() {
     local line name path n=0 types
     local -a ds=()
@@ -3740,6 +3841,7 @@ panel_datastore() {
                 split("backup,GC,verify,prune,sync", o, ",")
                 for (i = 1; i <= 5; i++) if (o[i] in last) print last[o[i]]
             }')
+        jobs_panel_lines
     fi
     panel_bottom
 }
@@ -4027,7 +4129,6 @@ screen_drives() {   # the Drives submenu: details, add, CHAP login, remove
             "Change the CHAP login|Type the username/password again (Synology log: CHAP required but absent)" \
             "Remove a drive|Disconnect a LUN from this server and remove its datastore from PBS" \
             "Update the drive monitors|Give existing drives the monitor script of this version (only that file changes)" \
-            "Offsite copy (Backblaze B2)|Keep a second copy of your backups in a Backblaze bucket (set up, status, copy now, remove)" \
             "Uninstall everything|Remove all drives, the login screen and the installer (backups on the Synology stay)" \
             "Back"
         case "$c" in
@@ -4036,8 +4137,7 @@ screen_drives() {   # the Drives submenu: details, add, CHAP login, remove
             2) drive_tool --fix-login; return 0 ;;
             3) drive_tool --remove-drive; return 0 ;;
             4) drive_tool --refresh-monitor; return 0 ;;
-            5) drive_tool --offsite; return 0 ;;
-            6) drive_tool --uninstall; return 0 ;;
+            5) drive_tool --uninstall; return 0 ;;
             *) return 0 ;;
         esac
     done
@@ -4062,6 +4162,12 @@ drive_tool() {   # runs the installer full-screen (it draws its own screens), th
 screen_storage() {
     local s MOUNT_PATH line
     echo
+    if jobs_check | grep -q '^\(bad\|warn\)|'; then
+        panel_top "Jobs that need a look" "$RED"
+        jobs_panel_lines
+        panel_bottom
+        echo
+    fi
     panel_top "Space"
     while read -r -u 3 s; do
         [ -z "$s" ] && continue
@@ -4325,7 +4431,7 @@ menu_collect() {   # the state of every drive + services: feeds the header pill,
     local s TARGET MOUNT_PATH src up fs size used avail pct dd opts prov ro i=0
     DRV_NAME=(); DRV_STATE=(); DRV_FS=(); DRV_PCT=(); DRV_AVAIL=(); DRV_SIZE=(); DRV_PROV=()
     IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-    MENU_PROB=0; SVC_OK=1
+    MENU_PROB=0; SVC_OK=1; JOB_PROB=0; JOB_WARN=0
     gather_sessions
     while read -r -u 3 s; do
         [ -z "$s" ] && continue
@@ -4359,8 +4465,11 @@ menu_collect() {   # the state of every drive + services: feeds the header pill,
     if ! timeout 5 systemctl is-active --quiet proxmox-backup-proxy 2>/dev/null; then
         SVC_OK=0; MENU_PROB=$(( MENU_PROB + 1 ))
     fi
-    if [ "$MENU_PROB" -gt 0 ]; then
-        MENU_PILL="${RED}✘ ${MENU_PROB} PROBLEM(S) - needs attention${NC}"
+    read -r JOB_PROB JOB_WARN < <(jobs_check | awk -F'|' '$1=="bad"{b++} $1=="warn"{w++} END{print b+0, w+0}')
+    if [ $(( MENU_PROB + JOB_PROB )) -gt 0 ]; then
+        MENU_PILL="${RED}✘ $(( MENU_PROB + JOB_PROB )) PROBLEM(S) - needs attention${NC}"
+    elif [ "$JOB_WARN" -gt 0 ]; then
+        MENU_PILL="${YELLOW}⚠ working, ${JOB_WARN} warning(s)${NC}"
     else
         MENU_PILL="${GREEN}● ALL SYSTEMS HEALTHY${NC}"
     fi
@@ -4499,7 +4608,7 @@ menu_grid() {
         "Newer version of this installer / login screen on GitHub"
         "Live overview in your browser, with safe buttons - shows a link to open (closes itself when idle)"
         "Connect one more drive in your browser, step by step"
-        "A second copy of your backups in Backblaze B2 - set up, check, copy now, remove"
+        "A second copy of your backups in Backblaze B2 - set up, check, copy now, alerts, remove"
         "The commands you will need"
         "Login style, update question, installer check, auto-install"
         "Leave the menu"
@@ -4507,6 +4616,7 @@ menu_grid() {
     local -a badge=() bcol=() groups=("WATCH" "CHECK" "SYSTEM" "TOOLS" "OTHER")
     for (( i = 0; i < 15; i++ )); do badge[i]=""; bcol[i]=""; done
     if [ "${MENU_PROB:-0}" -gt 0 ]; then badge[1]="[!]"; bcol[1]="$RED"; badge[4]="[!]"; bcol[4]="$RED"; fi
+    if [ $(( ${JOB_PROB:-0} + ${JOB_WARN:-0} )) -gt 0 ]; then badge[2]="[!]"; bcol[2]="$RED"; hints[2]="A PBS job did not go well - see which one here"; fi
     if [ "$SVC_OK" -eq 0 ]; then badge[6]="[!]"; bcol[6]="$RED"; fi
     if [ "${UPD_N:-0}" -gt 0 ]; then badge[7]="[${UPD_N}]"; bcol[7]="$ALERT"
     elif [ "$REBOOT_NEEDED" -eq 1 ]; then badge[7]="[reboot]"; bcol[7]="$ALERT"; fi
@@ -5197,6 +5307,105 @@ st_good() { kv "$1" "${GREEN}✔${NC} $2"; }
 st_warn() { kv "$1" "${YELLOW}⚠ $2${NC}"; ST_WARNINGS=$(( ST_WARNINGS + 1 )); }
 st_bad()  { kv "$1" "${RED}✘ $2${NC}"; ST_PROBLEMS=$(( ST_PROBLEMS + 1 )); }
 
+# jobs_check: did the last run of every PBS job go well? Reads PBS' own task archive, changes nothing.
+# Prints  LEVEL|KIND|WHAT|AGE_SECONDS|OFFSITE|STATUS   LEVEL: bad (failed), warn (stopped running) or ok (offsite setups only)
+# Only things that still exist count (a removed datastore or job is no longer a problem), and only the newest run of each.
+# (The login screen and the installer both have this function: keep the two copies identical.)
+jobs_check() {
+    local dir="${TASK_DIR:-/var/log/proxmox-backup/tasks}" cfg="${PBS_CFG_DIR:-/etc/proxmox-backup}"
+    local off="${OFF_DIR:-/var/lib/pbs-post-install/offsite}" f k n m
+    [ -r "$dir/archive" ] || return 0
+    {
+        for k in datastore sync; do
+            sed -n "s/^[a-z][a-z0-9-]*:[[:space:]]*\([^[:space:]]*\).*/cfg $k \1/p" "$cfg/$k.cfg" 2>/dev/null
+        done
+        for f in "$off"/*.conf; do
+            [ -r "$f" ] || continue
+            n=$(sed -n "s/^NAME='*\([a-z0-9-]*\)'*\$/\1/p" "$f" | head -n 1)
+            m=$(sed -n "s/^MODE='*\([a-z]*\)'*\$/\1/p" "$f" | head -n 1)
+            [ -n "$n" ] && echo "off $n ${m:-copy} $(stat -c %Y "$f" 2>/dev/null || echo 0)"
+        done
+        sed -n 's/^UPID:/run UPID:/p' "$dir/active" 2>/dev/null
+        echo "--"
+        tail -n 3000 "$dir/archive"
+    } | awk -v now="$(date +%s)" '
+        function hex(s,   i, v) { v = 0; s = tolower(s); for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return v }
+        function dec(s,   r, i) {   # the worker id in a UPID is escaped: "-" is "/", "\x2d" is "-"
+            r = ""
+            while (length(s) > 0) {
+                if (substr(s, 1, 2) == "\\x") { i = hex(substr(s, 3, 2)); r = r (i > 31 && i < 127 ? sprintf("%c", i) : "?"); s = substr(s, 5) }
+                else { r = r (substr(s, 1, 1) == "-" ? "/" : substr(s, 1, 1)); s = substr(s, 2) }
+            }
+            return r
+        }
+        function job(kind, id,   i) {   # the configured job this task belongs to ("" = the job does not exist any more)
+            for (i = 1; i <= nj[kind]; i++) if (index(":" id ":", ":" jobs[kind, i] ":")) return jobs[kind, i]
+            return ""
+        }
+        function offname(c, store, what,   i) { for (i = 1; i <= no; i++) if (store == on[i] || (c == "copy job" && what == on[i] "-sync")) return on[i]; return "" }
+        !body && $0 == "--" { body = 1; next }
+        !body && $1 == "cfg" { if ($2 == "datastore") have[$3] = 1; else jobs[$2, ++nj[$2]] = $3; next }
+        !body && $1 == "off" { on[++no] = $2; mode[$2] = $3; since[$2] = $4; next }
+        !body && $1 == "run" { split($2, a, ":"); if (a[7] == "syncjob") running[job("sync", dec(a[8]))] = 1; next }
+        !body { next }
+        /^UPID:/ {
+            split($1, a, ":"); t = a[7]; id = dec(a[8]); lines++
+            if ($2 !~ /^[0-9A-Fa-f]+$/) next
+            end = hex($2); if (!first) first = end
+            st = $3; for (i = 4; i <= NF; i++) st = st " " $i
+            gsub(/[|]/, "/", st); gsub(/[[:cntrl:]]/, " ", st)
+            store = id; sub(/:.*/, "", store)
+            if (t == "backup")                                   { c = "backup"; what = id; key = c id }
+            else if (t == "garbage_collection")                  { c = "garbage collection"; what = store; key = c store }
+            else if (t == "verificationjob" || t == "verify")    { c = "verify"; what = store; key = c store }
+            else if (t == "prunejob")                            { c = "prune job"; what = store; key = c id }
+            else if (t == "syncjob")                             { c = "copy job"; what = job("sync", id); store = ""; key = c what }
+            else next
+            if (what == "") next
+            if (store != "" && !(store in have)) next
+            if (!(key in kind)) order[++nk] = key
+            kind[key] = c; name[key] = what; at[key] = end; stat[key] = st; ofs[key] = offname(c, store, what)
+        }
+        END {
+            for (i = 1; i <= nk; i++) {
+                k = order[i]; age = now - at[k]; if (age < 0) age = 0
+                if (stat[k] ~ /^(OK|WARNINGS)/) continue
+                if (age > (kind[k] == "backup" ? 7 : 35) * 86400) continue      # an old guest or an old one-off: not news any more
+                gsub(/[|]/, "/", name[k])
+                printf "bad|%s|%s|%d|%s|%s\n", kind[k], name[k], age, ofs[k], substr(stat[k], 1, 160)
+                if (ofs[k] != "") trouble[ofs[k]] = 1
+            }
+            for (i = 1; i <= no; i++) {
+                n = on[i]
+                if (!(n in have)) { printf "bad|datastore|%s|0|%s|missing in PBS\n", n, n; continue }
+                if (n in trouble) continue
+                k = "copy job" n "-sync"
+                if (mode[n] == "copy" && !((n "-sync") in running)) {
+                    if (k in kind) { if (now - at[k] > 2 * 86400) { printf "warn|copy job|%s|%d|%s|has not run for more than 2 days\n", n "-sync", now - at[k], n; continue } }
+                    else if (now - since[n] > 2 * 86400 && (lines < 3000 || now - first > 2 * 86400)) { printf "warn|copy job|%s|%d|%s|has not run for more than 2 days\n", n "-sync", now - since[n], n; continue }
+                    else continue
+                }
+                if (mode[n] != "copy" || (k in kind)) printf "ok|copy|%s|0|%s|OK\n", n, n
+            }
+        }'
+}
+
+status_jobs() {   # part of --status: did the last run of every PBS job go well?
+    local lv kind what age_s _off st n=0
+    [[ -r "${TASK_DIR:-/var/log/proxmox-backup/tasks}/archive" ]] || return 0
+    echo
+    panel_top "PBS jobs"
+    while IFS='|' read -r lv kind what age_s _off st; do
+        case "$lv" in
+            bad)  n=$(( n + 1 )); st_bad "Failed" "${kind} ${what}${NC}  ${DIM}$(( age_s / 3600 )) h ago · ${st:0:60}${NC}" ;;
+            warn) n=$(( n + 1 )); st_warn "Not running" "${kind} ${what}: ${st}" ;;
+        esac
+    done < <(jobs_check || true)
+    if [[ $n -eq 0 ]]; then st_good "Last runs" "backup, copy, verify, prune and garbage collection are OK"
+    else kv "" "${DIM}PBS web UI › Administration › Tasks. Clears when the next run is OK.${NC}"; fi
+    panel_bottom
+}
+
 # usage_bar PERCENT  ->  coloured bar + percentage (yellow from 85%, red from 95%)
 usage_bar() {
     local pct="$1" width=30 filled colour="$GREEN" full empty
@@ -5525,6 +5734,7 @@ run_status() {
         status_one "$s"
     done
     status_stale_records
+    status_jobs
 
     echo
     if [[ $ST_PROBLEMS -gt 0 ]]; then
@@ -6097,6 +6307,7 @@ u_iscsi_drop() {  # u_iscsi_drop TARGET PORTAL
 }
 
 u_login_screen_drop() {
+    rm -f "$OFF_CRON" "${OFF_DIR}/alerts.settings" "${OFF_DIR}/alerts.state"     # the offsite alerts need the installer copy
     rm -f /etc/profile.d/pbs-motd.sh /etc/cron.d/pbs-motd /etc/pbs-motd.conf /etc/apt/apt.conf.d/99pbs-motd \
           /usr/local/bin/pbs-menu /usr/local/bin/pbs-help /usr/local/bin/pbs-motd /usr/local/sbin/pbs-motd
     rm -rf /var/lib/pbs-motd
@@ -8273,6 +8484,32 @@ def offsite_refresh():
         OFFC.update(t=time.time(), data=data, busy=False, cache=cache)
 
 
+TASK_LOG = os.path.join(os.environ.get("TASK_DIR", "/var/log/proxmox-backup/tasks"), "archive")
+JOBSC = {"t": 0.0, "log": False, "jobs": [], "alerts": {"mode": "none", "where": ""}}
+
+
+def jobs_get():
+    """The jobs that did not go well, from the same check as the login screen (read again at most every 15 seconds)."""
+    if time.time() - JOBSC["t"] > 15:
+        jobs, al = [], {"mode": "none", "where": ""}
+        for ln in sh("bash", SCRIPT, "--web-jobs", timeout=15)[1].splitlines():
+            f = ln.split("|", 5)
+            if f[0] == "alerts" and len(f) >= 3:
+                al = {"mode": f[1], "where": f[2]}
+            elif f[0] in ("bad", "warn") and len(f) == 6 and f[3].isdigit():
+                jobs.append({"level": f[0], "kind": f[1], "what": f[2], "age": int(f[3]), "offsite": f[4], "status": f[5]})
+        JOBSC.update(t=time.time(), log=os.access(TASK_LOG, os.R_OK), jobs=jobs, alerts=al)
+    return JOBSC["jobs"]
+
+
+def job_text(j):
+    what = ("offsite copy %s: " % j["offsite"] if j["offsite"] else "") + "%s %s" % (j["kind"], j["what"])
+    if j["level"] == "warn" or j["kind"] == "datastore":
+        return "%s %s" % (what, ("is " if j["kind"] == "datastore" else "") + j["status"])
+    h = j["age"] // 3600
+    return "%s failed %s (%s)" % (what, "less than an hour ago" if h < 1 else "%d h ago" % h if h < 48 else "%d days ago" % (h // 24), j["status"][:80])
+
+
 def offsite_get():
     """The offsite copies and their state. Refreshed in the background at most every 30 seconds, so the page never waits for PBS."""
     with OFF_LOCK:
@@ -8402,6 +8639,24 @@ def check_offsite_settings(name, f, mode):
     return out
 
 
+def check_offsite_alerts(f):
+    """Validates the alerts form. Returns the cleaned dict, or raises ValueError with a plain reason."""
+    if not isinstance(f, dict):
+        raise ValueError("No form was sent.")
+    mode, url, mail = str(f.get("mode", "")), "", ""
+    if mode not in ("none", "url", "mail"):
+        raise ValueError("Choose no alerts, push message or email.")
+    if mode == "url":
+        url = str(f.get("url", ""))
+        if not re.fullmatch(r"https?://[!-~]{3,490}", url):
+            raise ValueError("The address must start with http:// or https:// and contain no spaces.")
+    if mode == "mail":
+        mail = str(f.get("mail", ""))
+        if not re.fullmatch(r"[!-?A-~]{1,100}@[!-?A-~]{1,99}", mail):
+            raise ValueError("That does not look like an email address.")
+    return {"mode": mode, "url": url, "mail": mail}
+
+
 def offsite_names():
     return [o["name"] for o in offsite_get()]
 
@@ -8487,6 +8742,8 @@ def plan_action(action, drive, confirm_name=""):
         if confirm_name != drive:
             raise ValueError("The name was not typed correctly.")
         return "Remove the offsite copy %s" % drive, [["bash", SCRIPT, "--web-offsite-remove", drive, "delcache"]]
+    if action == "offsite_alerts":
+        return "Change the offsite alerts", [["bash", SCRIPT, "--web-offsite-alerts"]]
     if action == "offsite_setup":
         return "Set up the offsite copy", [["bash", SCRIPT, "--web-offsite-setup"]]
     d = drive_by_name(drive)
@@ -8544,6 +8801,7 @@ def run_job(label, cmds, stdin_text=None, hide=()):
     with CACHE_LOCK:
         CACHE["t"] = 0.0
     with OFF_LOCK:
+        JOBSC["t"] = 0.0
         OFFC["t"] = 0.0                  # an offsite action may have changed things: look again soon
 
 
@@ -8566,6 +8824,12 @@ def start_action(action, drive, confirm_name="", user="", password="", form=None
             raise ValueError("An offsite copy with this name is already set up.")
         stdin_text = "".join("%s=%s\n" % (k.upper(), v) for k, v in f.items()) + "END=1\n"     # to the runner on stdin only
         hide = (f["appkey"], f["keyid"])
+    if action == "offsite_alerts":
+        f = check_offsite_alerts(form)
+        if f["mode"] != "none" and not offsite_names():
+            raise ValueError("Set up an offsite copy first.")
+        stdin_text = "".join("%s=%s\n" % (k.upper(), v) for k, v in f.items()) + "END=1\n"
+        hide = (f["url"],)               # the topic in a push address works like a password
     if action == "offsite_settings":
         mode = ""
         for o in offsite_get():
@@ -8616,14 +8880,21 @@ def collect():
                 bad.append("%s is not running" % sv["name"])
             if sv["name"] == "fstrim.timer" and thin and not sv["active"]:
                 warn.append("the weekly TRIM timer is off - deleted backups will not be given back to the Synology")
-        for o in data["offsite"]:
-            lt, now = o.get("last", {}), time.time()
+        jobs = jobs_get()
+        data["alerts"] = JOBSC["alerts"]
+        for o in data["offsite"]:        # a second look through PBS itself, in case the task log could not be read
+            if any(j["offsite"] == o["name"] for j in jobs):
+                continue
+            lt = o.get("last", {})
             if not o.get("datastore_present", True):
                 bad.append("offsite copy %s: its datastore is missing in PBS" % o["name"])
-            elif lt.get("state") == "failed":
-                warn.append("offsite copy %s: the last %s failed (%s)" % (o["name"], o.get("last_what", "copy"), (lt.get("status") or "")[:80]))
-            elif o.get("mode") == "copy" and lt.get("state") == "ok" and lt.get("ended") and now - lt["ended"] > 2 * 86400:
-                warn.append("offsite copy %s: no successful copy for more than 2 days" % o["name"])
+            elif lt.get("state") == "failed" and time.time() - (lt.get("ended") or 0) < 35 * 86400 and not JOBSC["log"]:
+                bad.append("offsite copy %s: the last %s failed (%s)" % (o["name"], o.get("last_what", "copy"), (lt.get("status") or "")[:80]))
+        for lst, lv in ((bad, "bad"), (warn, "warn")):
+            txt = [job_text(j) for j in jobs if j["level"] == lv]
+            lst.extend(txt[:8])
+            if len(txt) > 8:
+                lst.append("... and %d more job(s), see Administration > Tasks in the PBS web interface" % (len(txt) - 8))
         free_src, ent_src = apt_sources_state()
         if not free_src and not ent_src:
             warn.append("no Proxmox update source is switched on, so PBS cannot be updated - run the installer's \"Prepare the server\" step (no-subscription repository)")
@@ -8704,7 +8975,7 @@ class Handler(BaseHTTPRequestHandler):
             if rest == "api/action":
                 if body.get("confirm") is not True:
                     return self._send(400, json.dumps({"error": "Not confirmed."}))
-                if str(body.get("action", "")) in ("chap", "offsite_setup") and not STATE.get("secure") and self.client_address[0] != "127.0.0.1":
+                if str(body.get("action", "")) in ("chap", "offsite_setup", "offsite_alerts") and not STATE.get("secure") and self.client_address[0] != "127.0.0.1":
                     return self._send(409, json.dumps({"error": "A password or key is only accepted over HTTPS. This page is plain HTTP."}))
                 try:
                     label = start_action(str(body.get("action", ""))[:20], str(body.get("drive", ""))[:60], str(body.get("name", ""))[:60],
@@ -9262,6 +9533,39 @@ function askSettings(o) {
   };
   row.append(yes, no); a.append(hint, row); box.append(a); upd();
 }
+function askAlerts() {
+  const box = dlg(), a = h("div", "ask"), al = data0().alerts || {mode: "none", where: ""};
+  const secure = location.protocol === "https:" || location.hostname === "127.0.0.1";
+  a.append(h("p", "", "Alerts for the offsite copy"));
+  if (!secure) a.append(h("p", "warnline", "\u26A0 This page is plain HTTP, so the alerts cannot be changed here."));
+  a.append(h("p", "small", "Get a message when an offsite copy fails or has not run for 2 days, once a day while it stays broken, and when it works again. A test message is sent first; the settings are only saved when it could be sent."));
+  const mode = h("select", "typed");
+  [["none", "No alerts"], ["url", "Push message / webhook (ntfy.sh, or any URL that accepts a POST)"], ["mail", "Email (needs a working sendmail / postfix on this server)"]].forEach(([v, t]) => { const x = h("option", "", t); x.value = v; mode.append(x); });
+  mode.value = al.mode;
+  const inp = (ph) => { const i = h("input", "typed wide"); i.type = "text"; i.placeholder = ph; i.autocomplete = "off"; i.spellcheck = false; return i; };
+  const url = inp("https://ntfy.sh/my-secret-topic"), mail = inp("me@example.com");
+  if (al.mode === "mail") mail.value = al.where;
+  const hint = h("p", "small"), row = h("div", "row"), yes = h("button", "btn go", "Save"), no = closeBtn("Cancel", askMenuOff);
+  const upd = () => {
+    url.hidden = mode.value !== "url"; mail.hidden = mode.value !== "mail";
+    const bad = mode.value === "url" ? !/^https?:\/\/[!-~]{3,490}$/.test(url.value.trim()) : mode.value === "mail" ? !/^[^\s@]+@[^\s@]+$/.test(mail.value.trim()) : false;
+    yes.textContent = mode.value === "none" ? "Save" : "Send a test and save";
+    hint.textContent = mode.value === "url" ? "Keep the topic name secret: anyone who knows it can read the messages." + (al.mode === "url" ? " Now set: " + al.where + " (the full address is not shown, type it again to change it)." : "") : "";
+    yes.disabled = bad || !secure;
+  };
+  [mode, url, mail].forEach((e) => { e.oninput = upd; e.onchange = upd; });
+  yes.onclick = async () => {
+    yes.disabled = true;
+    try {
+      const r = await fetch(BASE + "/api/action", {method: "POST", headers: {"X-PBS-Panel": "1", "Content-Type": "application/json"}, body: JSON.stringify({action: "offsite_alerts", drive: "", confirm: true, form: {mode: mode.value, url: url.value.trim(), mail: mail.value.trim()}})});
+      const j = await r.json();
+      box.replaceChildren();
+      if (!r.ok) { const e = h("div", "job fail"); e.append(h("div", "", "Not done: " + (j.error || r.status))); box.append(e); }
+      else tick();
+    } catch (e) { box.replaceChildren(); }
+  };
+  row.append(yes, no); a.append(mode, url, mail, hint, row); box.append(a); upd();
+}
 function askMenuOff() { $("#ask").replaceChildren(); }
 function data0() { return LASTDATA || {}; }
 
@@ -9289,7 +9593,10 @@ function offsiteCard(data) {
     const rm = h("button", "btn warnb", "Remove..."); rm.onclick = () => ask("offsite_remove", o.name, "Remove the offsite copy " + o.name, "Removes the copy job, the prune and verify jobs, the datastore entry and the endpoint from this server. Your backups in the Backblaze bucket are NOT deleted (they keep costing storage until you delete them in Backblaze). Your local datastore is not touched. The local cache folder (only temporary copies; " + o.cache + ") is deleted too. If Proxmox VE uses this datastore as a storage, remove that entry yourself.", o.name, "WARNING: this server stops copying to Backblaze until you set it up again.");
     r.append(rm); c.append(r);
   });
-  const more = h("div", "acts"), mb = h("button", "btn", "Set up another offsite copy..."); mb.onclick = () => askOffsite(); more.append(mb); c.append(more);
+  const al = data.alerts || {mode: "none", where: ""};
+  c.append(h("p", "small", "Alerts: " + (al.mode === "url" ? "push message to " + al.where : al.mode === "mail" ? "email to " + al.where : "off - you get no message when a copy fails")));
+  const more = h("div", "acts"), mb = h("button", "btn", "Set up another offsite copy..."), ab = h("button", "btn", "Alerts...");
+  ab.onclick = () => askAlerts(); mb.onclick = () => askOffsite(); more.append(ab, mb); c.append(more);
   return c;
 }
 
@@ -9333,6 +9640,7 @@ function jobText(j) {
   if (j.label.indexOf("Set up the offsite copy") === 0) return "\u2714 Offsite copy set up - details below";
   if (j.label.indexOf("Offsite copy: copy") === 0) return "\u2714 Copy job started - details below";
   if (j.label.indexOf("Remove the offsite copy") === 0) return "\u2714 Offsite copy removed - details below";
+  if (j.label.indexOf("Change the offsite alerts") === 0) return "\u2714 Alerts saved - details below";
   if (j.label.indexOf("Restart the PBS") === 0) return "\u2714 PBS services restarted";
   return "\u2714 Done: " + j.label;
 }
@@ -9443,7 +9751,7 @@ function render(data) {
   if (!data.datastores.length) ds.append(h("p", "small", "No datastore found yet."));
   data.datastores.forEach((x) => { const b = h("div", "ds"); b.append(h("div", "", x.name), x.missing ? meter(x.path, 0, 0, "drive not available") : meter(x.path, x.used, x.total)); ds.append(b); });
   const sv = h("div", "svc"); sv.style.marginTop = "14px";
-  data.services.forEach((x) => sv.append(x.needed ? chip(x.name + " " + (x.active ? "active" : "inactive"), x.active ? "good" : (x.name === "fstrim.timer" ? "warn" : "bad")) : chip(x.name + " · not needed on a thick LUN", "")));
+  data.services.forEach((x) => sv.append(x.needed ? chip(x.name + " " + (x.active ? "active" : "inactive"), x.active ? "good" : (x.name === "fstrim.timer" ? "warn" : "bad")) : chip(x.name + (data.drives.length ? " · not needed on a thick LUN" : " · no iSCSI drive here"), "")));
   ds.append(h("h2", "", "Services")); ds.lastChild.style.marginTop = "16px"; ds.append(sv);
   const rb = h("button", "btn warnb", "Restart PBS services");
   rb.onclick = () => ask("restart_pbs", "", "Restart the PBS services", "Restarts proxmox-backup and proxmox-backup-proxy. A backup or job that is running right now will be interrupted, and the PBS web page is gone for a few seconds. Do not do this during a backup.", "", "WARNING: a backup that is running right now will be interrupted.");
@@ -10497,6 +10805,8 @@ OFF_PBM="${OFF_PBM:-proxmox-backup-manager}"
 OFF_MIN_FREE_GIB=16        # less free space than this for the cache: refused
 OFF_REC_FREE_GIB=64        # PBS recommends 64-128 GiB for the cache of a hosted S3 store: below this only a note
 OFF_APPKEY=""
+OFF_CRON="${OFF_CRON:-/etc/cron.d/pbs-offsite-check}"
+OFF_SELF="${OFF_SELF:-/usr/local/sbin/pbs-post-install.sh}"
 
 off_mask() {   # hides the secret key in any text that is about to be shown or logged
     local t="$1"
@@ -10787,7 +11097,10 @@ off_remove_core() {   # off_remove_core NAME [1] : removes the jobs, the datasto
         off_run "$OFF_PBM" datastore remove "$n" || { echo "FAILED  PBS did not remove the datastore (a task may be running on it). Nothing else was removed."; return 1; }
     fi
     if off_has "s3 endpoint" "$n"; then off_run "$OFF_PBM" s3 endpoint remove "$n" || { echo "FAILED  The endpoint could not be removed."; return 1; }; fi
-    if [[ ${DRY_RUN:-0} -eq 0 ]]; then rm -f "$(off_conf "$n")"; fi
+    if [[ ${DRY_RUN:-0} -eq 0 ]]; then
+        rm -f "$(off_conf "$n")"
+        compgen -G "${OFF_DIR}/*.conf" >/dev/null || off_alerts_clear      # that was the last one: nothing left to watch
+    fi
     echo "OK  ${n} is removed from this server."
     if [[ "$rmode" == "copy" && -n "$rsrc" ]]; then
         echo "NOTE  Your local datastore ${rsrc} was not touched: it is your own backup storage, the offsite copy only read from it."
@@ -10813,6 +11126,139 @@ off_remove_core() {   # off_remove_core NAME [1] : removes the jobs, the datasto
     fi
     echo "NOTE  If Proxmox VE uses this datastore as a storage, remove that storage entry under Datacenter > Storage yourself."
     return 0
+}
+
+# ---- alerts: a message when an offsite copy fails or stops running
+# The settings are in alerts.settings (root only: the address of a push topic works like a password). A cron line runs
+# --offsite-check every 15 minutes. It reads PBS' task archive, starts nothing in PBS and downloads nothing.
+off_alerts_get() { sed -n "s/^${1}=//p" "${OFF_DIR}/alerts.settings" 2>/dev/null | head -n 1; }
+
+off_alerts_show() {   # "alerts|MODE|where"  - only the server name of a push address is shown, never the topic
+    local m; m=$(off_alerts_get MODE)
+    case "$m" in
+        url)  echo "alerts|url|$(off_alerts_get URL | sed -E 's#^(https?://)([^/@]*@)?([^/?\#]+).*#\1\3#')" ;;
+        mail) echo "alerts|mail|$(off_alerts_get MAIL)" ;;
+        *)    echo "alerts|none|" ;;
+    esac
+}
+
+off_alert_send() {   # off_alert_send MODE URL MAIL TITLE TEXT
+    case "$1" in
+        url)  timeout 20 curl -fsS -m 15 -H "Title: $4" --data-raw "$5" -- "$2" >/dev/null 2>&1 ;;
+        mail) printf 'To: %s\nSubject: %s\n\n%s\n' "$3" "$4" "$5" | timeout 20 sendmail -t >/dev/null 2>&1 ;;
+        *)    return 1 ;;
+    esac
+}
+
+off_alerts_clear() { rm -f "$OFF_CRON" "${OFF_DIR}/alerts.settings" "${OFF_DIR}/alerts.state"; }
+
+off_alerts_core() {   # off_alerts_core MODE(none|url|mail) URL MAIL : sends a test message first, and saves only when it could be sent
+    local mode="${1:-}" url="${2:-}" mail="${3:-}" host
+    if [[ $EUID -ne 0 && ${DRY_RUN:-0} -eq 0 ]]; then echo "FAILED  Needs root."; return 2; fi
+    host=$(hostname 2>/dev/null || echo "this server")
+    case "$mode" in
+        none)
+            if [[ ${DRY_RUN:-0} -eq 1 ]]; then echo "DRY  would turn the alerts off"; return 0; fi
+            off_alerts_clear
+            echo "OK  Alerts are off. You will not get a message when an offsite copy fails."
+            return 0 ;;
+        url)
+            if ! valid_alert_url "$url" || [[ ${#url} -gt 500 ]]; then echo "FAILED  The address must start with http:// or https:// and contain no spaces."; return 1; fi
+            command -v curl >/dev/null 2>&1 || { echo "FAILED  curl is not installed. Install it with: apt install curl"; return 1; }
+            mail="" ;;
+        mail)
+            if ! valid_alert_mail "$mail" || [[ ${#mail} -gt 200 ]]; then echo "FAILED  That does not look like an email address."; return 1; fi
+            command -v sendmail >/dev/null 2>&1 || { echo "FAILED  sendmail was not found on this server. Set up postfix first, or use a push message."; return 1; }
+            url="" ;;
+        *) echo "FAILED  Choose none, url or mail."; return 1 ;;
+    esac
+    compgen -G "${OFF_DIR}/*.conf" >/dev/null || { echo "FAILED  Set up an offsite copy first."; return 1; }
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then echo "DRY  would send a test message, save the settings and add ${OFF_CRON}"; return 0; fi
+    echo "STEP  Sending a test message"
+    if ! off_alert_send "$mode" "$url" "$mail" "PBS offsite copy test" "Test from ${host}: you will get a message here when an offsite copy fails, and when it works again."; then
+        echo "offsite: test alert (${mode}) could not be sent" >> "$LOG_FILE" 2>/dev/null || true
+        echo "FAILED  The test message could not be sent, so nothing was changed. Check the address."
+        return 1
+    fi
+    if ! grep -q -- '--offsite-check)' "$OFF_SELF" 2>/dev/null; then
+        install_self_copy || true
+        grep -q -- '--offsite-check)' "$OFF_SELF" 2>/dev/null || { echo "FAILED  The installer copy ${OFF_SELF} could not be updated, so nothing was changed."; return 1; }
+    fi
+    if ! ( umask 077; printf 'MODE=%s\nURL=%s\nMAIL=%s\n' "$mode" "$url" "$mail" > "${OFF_DIR}/alerts.settings.new" ) \
+        || ! mv "${OFF_DIR}/alerts.settings.new" "${OFF_DIR}/alerts.settings"; then echo "FAILED  The settings could not be saved."; return 1; fi
+    printf '%s\n' "# Offsite copy alerts (pbs-post-install). Reads the PBS task log and sends a message when a copy fails." \
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        "*/15 * * * * root ${OFF_SELF} --offsite-check >/dev/null 2>&1" > "$OFF_CRON" || { off_alerts_clear; echo "FAILED  ${OFF_CRON} could not be written, so the alerts are off."; return 1; }
+    chmod 644 "$OFF_CRON"
+    echo "OK  The test message was sent. Look if it arrived: only you can see that."
+    echo "OK  Alerts are on. This server looks every 15 minutes."
+    echo "NOTE  You get a message when a job of an offsite copy fails, when the copy has not run for 2 days, once a day while it stays broken, and when it works again. If the whole server is down, no message can be sent."
+    return 0
+}
+
+web_offsite_alerts() {   # the panel's alert settings: "KEY=value" lines on stdin, ending with END=1
+    local line k v m="" u="" ml=""
+    WEB_MODE=1
+    while IFS= read -r -t 10 line; do
+        k="${line%%=*}"; v="${line#*=}"
+        case "$k" in MODE) m="$v" ;; URL) u="$v" ;; MAIL) ml="$v" ;; END) break ;; esac
+    done
+    touch "$LOG_FILE"; chmod 600 "$LOG_FILE"
+    echo "=== web-offsite-alerts v${VERSION} ${m} $(date '+%F %T')" >> "$LOG_FILE"
+    off_alerts_core "$m" "$u" "$ml"
+}
+
+run_offsite_check() {   # --offsite-check (from cron): send a message when an offsite copy got a problem, or got well again
+    local mode url mail st="${OFF_DIR}/alerts.state" now lines f n prev row kind what why title text host new=""
+    [[ $EUID -eq 0 ]] || { echo "--offsite-check needs root." >&2; return 2; }
+    mode=$(off_alerts_get MODE); url=$(off_alerts_get URL); mail=$(off_alerts_get MAIL)
+    [[ "$mode" == "url" || "$mode" == "mail" ]] || return 0
+    now=$(date +%s); host=$(hostname 2>/dev/null || echo "PBS")
+    lines=$(jobs_check || true)
+    for f in "${OFF_DIR}"/*.conf; do
+        [[ -f "$f" ]] || continue
+        n=$(off_conf_get "$(basename "$f" .conf)" NAME); [[ -n "$n" ]] || continue
+        prev=$(awk -F'|' -v n="$n" '$1==n{print $2; exit}' "$st" 2>/dev/null || true)
+        row=$(awk -F'|' -v n="$n" '$5==n && $1=="bad"{print; exit}' <<< "$lines")
+        [[ -n "$row" ]] || row=$(awk -F'|' -v n="$n" '$5==n && $1=="warn"{print; exit}' <<< "$lines")
+        if [[ -n "$row" ]]; then
+            IFS='|' read -r _ kind what _ _ why <<< "$row"
+            if [[ "$prev" =~ ^[0-9]+$ ]] && (( now - prev < 86400 - 300 )); then new+="${n}|${prev}"$'\n'; continue; fi
+            title="PBS offsite copy problem on ${host}"
+            text="Offsite copy ${n}: the ${kind} ${what} has a problem: ${why}. Your local backups are not touched by this. Details: PBS web interface, Administration > Tasks."
+            if off_alert_send "$mode" "$url" "$mail" "$title" "$text"; then new+="${n}|${now}"$'\n'; echo "offsite: alert sent for ${n} (${kind})" >> "$LOG_FILE" 2>/dev/null || true
+            else echo "offsite: alert for ${n} could not be sent, trying again in 15 minutes" >> "$LOG_FILE" 2>/dev/null || true; [[ -z "$prev" ]] || new+="${n}|${prev}"$'\n'; fi
+        elif [[ -n "$prev" ]]; then
+            if awk -F'|' -v n="$n" '$1=="ok" && $5==n{f=1} END{exit !f}' <<< "$lines" \
+                && off_alert_send "$mode" "$url" "$mail" "PBS offsite copy is OK again on ${host}" "Offsite copy ${n} works again."; then
+                echo "offsite: recovery message sent for ${n}" >> "$LOG_FILE" 2>/dev/null || true
+            else new+="${n}|${prev}"$'\n'; fi
+        fi
+    done
+    ( umask 077; printf '%s' "$new" > "${st}.new" ) && mv "${st}.new" "$st"
+    return 0
+}
+
+off_alerts_ask() {   # the questions for the alerts, starting from what is set now. 1 = stop
+    local c=0 def=0
+    OFF_AL_MODE=$(off_alerts_get MODE); OFF_AL_URL=$(off_alerts_get URL); OFF_AL_MAIL=$(off_alerts_get MAIL)
+    case "$OFF_AL_MODE" in url) def=1 ;; mail) def=2 ;; esac
+    echo
+    panel_top "Alerts"
+    panel_line "Get a message when an offsite copy fails or stops running, and when it works again."
+    panel_line "${DIM}Now: $(off_alerts_show | awk -F'|' '{ print ($2=="url" ? "push message to " $3 : $2=="mail" ? "email to " $3 : "off") }')${NC}"
+    panel_bottom
+    menu_select c "$def" \
+        "No alerts|You have to look at the status yourself" \
+        "Push message / webhook|ntfy.sh, or any URL that accepts a plain POST request" \
+        "Email|Sent with this server's sendmail / postfix" \
+        "Back, change nothing"
+    case "$c" in
+        0) OFF_AL_MODE=none ;;
+        1) OFF_AL_MODE=url; ask_input OFF_AL_URL "Alert URL" "e.g. https://ntfy.sh/my-secret-topic  (keep the topic name secret)" "$OFF_AL_URL" ;;
+        2) OFF_AL_MODE=mail; ask_input OFF_AL_MAIL "Email address" "where the alerts are sent" "$OFF_AL_MAIL" ;;
+        *) return 1 ;;
+    esac
 }
 
 off_sync_core() {   # off_sync_core NAME : starts the copy job now (the job keeps running inside PBS)
@@ -11080,7 +11526,7 @@ OFF_STATUS_PY_EOF
 
 web_offsite_status() { off_status_py | python3 -I - "$OFF_DIR" "$OFF_PBM" "$DS_CFG" "${1:-}"; }
 
-# ---- the terminal side: pbs-menu > Drives > Offsite copy, or  pbs-post-install.sh --offsite
+# ---- the terminal side: pbs-menu > Offsite copy, or  pbs-post-install.sh --offsite
 off_pretty() {   # wraps long lines at the terminal width (hanging indent) and colours the plain OK / STEP / NOTE / FAILED lines of the engine
     local w="${COLUMNS:-}"
     [[ "$w" =~ ^[0-9]+$ ]] || w=$(tput cols 2>/dev/null || echo 80)
@@ -11283,7 +11729,8 @@ run_offsite() {
         echo
         panel_top "Offsite copy (Backblaze B2)"
         panel_line "Keeps a second copy of your backups in a Backblaze B2 bucket."
-        panel_line "${DIM}Nothing in your local datastore is changed. Backblaze costs money: storage, plus download after the free allowance.${NC}"
+        panel_line "${DIM}Nothing in your local datastore is changed.${NC}"
+        panel_line "${DIM}Backblaze costs money: storage, plus download after a free allowance.${NC}"
         panel_bottom
         menu_select c 0 \
             "Status|Is the copy running, and when did it last work" \
@@ -11291,10 +11738,13 @@ run_offsite() {
             "Copy now|Start the copy job right now (copy setups only)" \
             "Verify now|Read every backup back from the bucket and check it (downloads data)" \
             "Change settings|Prune (how long to keep), copy time, garbage collection, verify plan" \
+            "Alerts|Get a message when a copy fails or stops running (push message or email)" \
             "Remove an offsite copy|Take the setup away from this server (your backups in the bucket are kept)" \
             "Back"
         case "$c" in
-            0) echo; web_offsite_status --text | sed 's/^/  /' || true; off_pause ;;
+            0) echo; web_offsite_status --text | sed 's/^/  /' || true
+               off_alerts_show | awk -F'|' '{ print "  Alerts: " ($2=="url" ? "push message to " $3 : $2=="mail" ? "email to " $3 : "off - you get no message when a copy fails") }'
+               off_pause ;;
             1)
                 if ! off_set_ask; then OFF_APPKEY=""; echo; echo "  Nothing was changed."; off_pause; continue; fi
                 echo
@@ -11363,6 +11813,10 @@ run_offsite() {
                fi
                off_pause ;;
             5) if off_pick n; then
+                   if off_alerts_ask; then echo; off_alerts_core "$OFF_AL_MODE" "$OFF_AL_URL" "$OFF_AL_MAIL" 2>&1 | off_pretty || true; else echo "  Nothing was changed."; fi
+               fi
+               off_pause ;;
+            6) if off_pick n; then
                    echo
                    if ask_yn "Remove ${n} from this server? Your backups in the Backblaze bucket are NOT deleted." "danger" n; then
                        local cdir; cdir=$(off_conf_get "$n" CACHE); dc=0
@@ -11401,8 +11855,8 @@ PBS Post-Install v${VERSION}
                                      shows what would happen and changes nothing
   ./pbs-post-install.sh --motd       install / update only the login dashboard + menu
   ./pbs-post-install.sh --motd-remove  remove the login screen (restores /etc/motd)
-  ./pbs-post-install.sh --motd-update  update login screen + installer copy, keep all settings
-                                     (normally started for you by: pbs-motd --update-installer)
+  ./pbs-post-install.sh --motd-update  install THIS file as login screen + installer copy, keep all settings
+                                     (it downloads nothing; to get a new version: pbs-motd --update-installer)
   ./pbs-post-install.sh --version
   ./pbs-post-install.sh --help
 EOF
@@ -11545,6 +11999,19 @@ main() {
         --web-offsite-status)
             web_offsite_status "${2:-}" || rc=$?
             exit "$rc"
+            ;;
+        --offsite-check)
+            run_offsite_check || rc=$?
+            exit "$rc"
+            ;;
+        --web-offsite-alerts)
+            web_offsite_alerts || rc=$?
+            exit "$rc"
+            ;;
+        --web-jobs)
+            jobs_check || true
+            off_alerts_show || true
+            exit 0
             ;;
         --web-offsite-cache)
             web_offsite_cache || rc=$?

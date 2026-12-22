@@ -8,7 +8,7 @@
 
 *Plain shell menus · CHAP · ext4 or XFS · keeps your data · repairs itself · live login dashboard · browser control panel · one-key self-update*
 
-![version](https://img.shields.io/badge/version-1.16.1-2f81f7?style=for-the-badge)
+![version](https://img.shields.io/badge/version-1.17.0-2f81f7?style=for-the-badge)
 ![debian](https://img.shields.io/badge/Debian-13%20trixie-d70a53?style=for-the-badge&logo=debian&logoColor=white)
 ![pbs](https://img.shields.io/badge/Proxmox%20Backup%20Server-4.x-e57000?style=for-the-badge)
 ![bash](https://img.shields.io/badge/Bash-5.x-4eaa25?style=for-the-badge&logo=gnubash&logoColor=white)
@@ -48,6 +48,7 @@ This script walks you through the whole setup with questions first and changes s
 - **Terminal or browser, your choice** (new in 1.14.0): start the script and pick *Terminal* or *Web guide*. The web guide asks the same questions in your browser, finds the Synology targets and LUNs for you, shows the plan and installs in four steps with progress. See [The web guide](#the-web-guide).
 - **A browser control panel for every day after the install** (new in 1.15.0): run `--panel` for a live overview of the server and every drive, with a Drives menu (details, add, CHAP login, remove, update the monitors) and a few buttons that always ask first. See [The control panel](#the-control-panel).
 - **An offsite backup in Backblaze** (new in 1.16.0): send a copy of your backups to Backblaze B2 every night, or back up straight into the cloud, from the terminal or the control panel. The cache can never fill the server's disk, *Verify now* reads the copy back, and *Remove* cleans up completely. See [Offsite copy](#offsite-copy-backblaze-b2).
+- **It tells you when a job fails** (new in 1.17.0): the header turns red when the last backup, copy, verify, prune or garbage collection failed, and an offsite copy that fails or stops running can send you a **push message or an email**. See [Alerts](#alerts-when-a-copy-fails).
 - **Plain shell menus**: arrow keys, Enter, number keys. No whiptail or dialog boxes. Black background, colored text, progress bar, live step checklist.
 - **Synology guide** before anything is touched: how to create the LUN and target, **thin vs thick**, CHAP, initiator access, MTU.
 - **Pick from a list**: the target IQN is discovered from the Synology. You do not copy and paste IQNs.
@@ -315,7 +316,7 @@ Never paste the key anywhere except into this tool.
 ### Set it up
 
 - **In the control panel:** the *Offsite copy* card, then *Set up offsite copy...*
-- **In the terminal:** start `./pbs-post-install.sh` and choose *Offsite copy (Backblaze B2)*, or run `./pbs-post-install.sh --offsite` (also in `pbs-menu`, *Drives menu*). Add `--dry-run` to see every step and change nothing.
+- **In the terminal:** start `./pbs-post-install.sh` and choose *Offsite copy (Backblaze B2)*, or run `./pbs-post-install.sh --offsite` (also in `pbs-menu`, key `o`). Add `--dry-run` to see every step and change nothing.
 
 Both ask for the same things and do the same steps:
 
@@ -386,6 +387,7 @@ The terminal menu and the panel card do the same things:
 | **Copy now** | Runs the copy job at once and waits for PBS's summary (*Copy* setups only) |
 | **Verify now** | PBS **reads every backup in the offsite datastore back from the bucket** and checks it. This downloads data (see the costs) and can take a long time; the script asks first |
 | **Change settings** | How long to keep backups (prune), the copy time, garbage collection and the verify plan. The name, the cache folder and the cache size cannot be changed here: to change them, remove the setup and make it again |
+| **Alerts** | A message when a copy fails or stops running, see [Alerts](#alerts-when-a-copy-fails) |
 | **Remove** | See below |
 
 <div align="center">
@@ -399,6 +401,16 @@ The terminal menu and the panel card do the same things:
 </div>
 
 These use PBS's own words: *Verify* reads the backups back and checks them, *Prune* removes old backups by your keep rules, *Garbage collection* frees the space of data nobody uses any more. If you change these directly in the PBS web interface, this tool's status does not notice.
+
+### Alerts when a copy fails
+
+Choose *Alerts* in the terminal menu or *Alerts...* on the panel card, and pick a **push message** ([ntfy.sh](https://ntfy.sh) or any URL that accepts a plain POST) or **email** (needs a working sendmail / postfix on the server). A test message is sent first, and the settings are only saved when it could be sent.
+
+- The server looks every 15 minutes (`/etc/cron.d/pbs-offsite-check`). It only reads PBS's own task log: it downloads nothing from Backblaze.
+- You get a message when a job of the offsite copy fails, when the copy has not run for 2 days, once a day while it stays broken, and when it works again.
+- PBS has its own [notifications](https://pbs.proxmox.com/docs/notifications.html) too, for example for failed sync jobs. These alerts add the case where the copy has **stopped running**, and the message that it works again.
+- If the whole server is down, it cannot send a message.
+- *Remove* on the last offsite copy removes the alerts too.
 
 ### Remove cleans up after itself
 
@@ -549,10 +561,12 @@ Move with the arrow keys and press Enter, or press the number or letter of an it
 | **Watch** | 1 Live view · 2 Drives ([submenu](#drives-add-and-remove)) · 3 Storage & datastore |
 | **Check** | 4 Health check (the full `--status`) · 5 Check & repair now · 6 Monitor log |
 | **System** | 7 Services (status, restart PBS) · 8 System updates (check, install, reboot advice) · 9 Installer update |
-| **Tools** | p Control panel (live overview in your browser, shows a link) · w Web guide (add one more drive in your browser) · o Offsite copy (Backblaze B2: set up, check, copy now, remove). Ctrl+C closes only the browser tool and brings you back to the menu |
+| **Tools** | p Control panel (live overview in your browser, shows a link) · w Web guide (add one more drive in your browser) · o Offsite copy (Backblaze B2: set up, check, copy now, alerts, remove). Ctrl+C closes only the browser tool and brings you back to the menu |
 | **Other** | 0 Help · key commands · s Settings (login style, update question, installer check, auto-install, refresh speed) · q Back to the shell |
 
-Badges next to an item: red `[!]` on *Drives* and *Check & repair* when a drive has a problem, on *Services* when PBS is not running; `[3]` or `[reboot]` on *System updates*; `[NEW]` on *Installer*.
+Badges next to an item: red `[!]` on *Drives* and *Check & repair* when a drive has a problem, on *Storage* when a PBS job failed (open it to see which one), on *Services* when PBS is not running; `[3]` or `[reboot]` on *System updates*; `[NEW]` on *Installer*.
+
+**The status in the header also looks at the PBS jobs.** When the last run of a backup, copy (sync), verify, prune or garbage-collection job failed, the header turns red and the job is listed under *Backups* and in *Storage*; the control panel and `--status` do the same. It clears when the next run is OK. Jobs and datastores that no longer exist do not count, and a failed backup stops counting after 7 days (other jobs: 35 days).
 
 It only runs for **root** in an interactive terminal. `scp`, `rsync` and scripts are never affected. The original `/etc/motd` is saved as `/etc/motd.pbs-orig`. Turn the screen off with `MODE=off` in `/etc/pbs-motd.conf`, or remove it with `--motd-remove`.
 
@@ -635,7 +649,8 @@ The file is downloaded over HTTPS from this repository's release tag. You trust 
                                       show every step first, change nothing
 ./pbs-post-install.sh --motd          install or update only the login screen
 ./pbs-post-install.sh --motd-remove   remove the login screen
-./pbs-post-install.sh --motd-update   update login screen + script, keep all settings
+./pbs-post-install.sh --motd-update   install THIS file as the login screen + script, keep all settings
+                                      (downloads nothing; to get a new version: pbs-motd --update-installer)
 ./pbs-post-install.sh --version
 ./pbs-post-install.sh --help
 ```
@@ -649,7 +664,7 @@ Checks, per installation: session, stored CHAP login, reconnect wait, mount (rea
 | Exit code | Meaning |
 |---|---|
 | `0` | Healthy (warnings possible) |
-| `1` | A problem was found |
+| `1` | A problem was found (from v1.17.0 also when the last run of a PBS job failed) |
 | `2` | Not installed / not root |
 
 It prints plain text when piped, so it works in cron:
@@ -679,7 +694,8 @@ It prints plain text when piped, so it works in cron:
 | `/var/log/pbs-motd-update.log` | What the installer self-update did |
 | `/usr/local/sbin/pbs-post-install.sh` | Copy of this script |
 | `/var/log/pbs-post-install.log` | Installer log (mode 600) |
-| `/var/lib/pbs-post-install/offsite/` | Only if you set up an offsite copy: one small settings file per copy (names, mode, plans; **no key**) |
+| `/var/lib/pbs-post-install/offsite/` | Only if you set up an offsite copy: one small settings file per copy (names, mode, plans; **no key**), and `alerts.settings` (mode 600) if you turned the alerts on |
+| `/etc/cron.d/pbs-offsite-check` | Only with offsite alerts on: looks every 15 minutes |
 | PBS configuration (`/etc/proxmox-backup/`) | Only for an offsite copy: an S3 endpoint (PBS keeps the key here), the offsite datastore, prune, verify and sync jobs |
 | `/var/lib/pbs-s3-cache/<name>` (or the folder you chose) | Only for an offsite copy: the local cache. Deleted again by *Remove* |
 
@@ -868,6 +884,8 @@ The datastore itself is removed in the PBS web UI (Datastore › Remove). That d
 ---
 
 ## Tested, and not yet tested
+
+**Job status and offsite alerts (v1.17.0):** run by the author on a **test** Proxmox Backup Server 4.2.16 (not a server with backups) with a real Backblaze bucket: an offsite copy was made to fail on purpose (its datastore in maintenance mode). The header of `pbs-menu`, the *Storage* page and the control panel turned red and named the job, a push message (ntfy.sh) arrived by itself from the cron check, and the status was fine again after the next good run. **Only simulated so far:** failed backups, verify, prune and garbage-collection jobs, the "has not run for 2 days" warning, the daily reminder, and email alerts.
 
 **Offsite copy (v1.16.0):** run by the author on a **test** Proxmox Backup Server (not a server with backups) against a **real Backblaze B2 bucket** (EU Central, small amounts of data) on PBS 4.2.15, and earlier on 4.0.11. **Run for real, in the terminal and in the control panel:** the setup several times (with a key limited to one bucket, with your own datastore name and cache folder, with the cache size left automatic and typed by hand), a wrong key and a capital letter in the bucket name (in the terminal: a clear message, everything created is removed again), *Copy now* with the PBS summary, garbage collection, *Prune All* and the verify job on the S3 datastore (all OK), *Verify now* (all OK), *Change settings*, downloading `etc.pxar` back out of the bucket, and **direct mode with a real Proxmox VE** (the datastore added as a storage: backups of three containers and restores of a container to new IDs, all OK), and *Remove* in both the terminal and the panel, with the cache folder and the empty `pbs-s3-cache` folder gone afterwards. **Please note:** a restore right after a backup is served from the local cache, so it did not read from Backblaze. **Tested against simulated tools only:** the failure of each setup step with the automatic undo, direct mode failures, a weekly verify or none, refused input, the safety checks before a cache folder is deleted, and that the key never appears in the page, the log, a file or the output. **Not yet run:** a large copy (how long the first full copy takes), restoring a whole VM from an **empty cache** (straight from the bucket), the **scheduled** runs (the nightly copy, prune, garbage collection and the monthly verify have never run by their schedule), what a verify downloads from a bigger copy, what happens when the cache is full or the disk is full, changing the cache size afterwards, two offsite copies side by side on real Backblaze, encryption, and the Backblaze bill (the prices above are read from Backblaze's pages). Try it on a test server with a small bucket first, and test a restore.
 
