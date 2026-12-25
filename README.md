@@ -73,9 +73,9 @@ It can also switch to the no-subscription repository and upgrade the server. See
 
 <div align="center">
 
-<img src="images/webguide-synology.png" alt="Web guide: the CHAP login, tested against the Synology" width="760">
+<img src="images/webguide-demo.gif" alt="Web guide demo: find the Synology, test the CHAP login, choose the filesystem, review the plan and install in four parts" width="760">
 
-<sub>The web guide tests the CHAP login before anything is changed. Screenshot from a test server.</sub>
+<sub>The web guide, from the first question to a finished installation. Recorded with simulated data and sped up.</sub>
 
 <img src="images/panel-demo.gif" alt="Control panel demo: live graphs, Check and repair now, the Drives menu and the offsite copy" width="760">
 

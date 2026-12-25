@@ -25,12 +25,12 @@ If the server has no Python 3, the *Web guide* choice is not offered; use the te
 
 <div align="center">
 
-<img src="../images/webguide-synology.png" alt="Web guide: the Synology page with the targets found on the NAS and the CHAP login" width="760">
+<img src="../images/webguide-demo.gif" alt="Web guide demo: find the Synology, test the CHAP login, choose the filesystem, review the plan and install in four parts" width="760">
 
 <img src="../images/webguide-lun.png" alt="Web guide: the LUN that was found, and the filesystem choice" width="760">
 
 <img src="../images/webguide-install.png" alt="Web guide: the installation in four parts, each marked done" width="760">
 
-<sub>Screenshots from a test server with simulated data (example names and sizes), not a real backup server.</sub>
+<sub>The recording uses simulated data and is sped up. The screenshots are from a test server with simulated data (example names and sizes), not a real backup server.</sub>
 
 </div>
