@@ -12,7 +12,7 @@
 ![synology](https://img.shields.io/badge/Synology-iSCSI%20%2B%20CHAP-b5b5b5?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-yellow?style=flat-square)
 
-<img src="images/demo.gif" alt="Demo of the pbs-menu: dashboard and Drives submenu" width="760">
+<img src="images/demo.gif" alt="Demo: the pbs-menu, the Drives menu and the live view with a traffic graph" width="760">
 
 <sub>Demo with simulated data, not a real server.</sub>
 
