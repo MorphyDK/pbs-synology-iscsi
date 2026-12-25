@@ -33,10 +33,10 @@ Run `./pbs-post-install.sh --panel`. Like the web guide it prints a link such as
 
 <div align="center">
 
-<img src="../images/panel-overview.png" alt="Control panel: server, datastores, services and an iSCSI drive card with space ring and graphs" width="760">
+<img src="../images/panel-demo.gif" alt="Control panel demo: live graphs, Check and repair now, the Drives menu and the offsite copy" width="760">
 
 <img src="../images/panel-drives-menu.png" alt="Control panel: the Drives menu with details, add, CHAP login, remove and update the monitors" width="760">
 
-<sub>Screenshots from a test server (example names and sizes), not a real backup server.</sub>
+<sub>The recording uses simulated data. The screenshot is from a test server (example names and sizes), not a real backup server.</sub>
 
 </div>

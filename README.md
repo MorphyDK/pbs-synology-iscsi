@@ -75,11 +75,11 @@ It can also switch to the no-subscription repository and upgrade the server. See
 
 <img src="images/webguide-synology.png" alt="Web guide: the CHAP login, tested against the Synology" width="760">
 
-<sub>The web guide tests the CHAP login before anything is changed.</sub>
+<sub>The web guide tests the CHAP login before anything is changed. Screenshot from a test server.</sub>
 
-<img src="images/panel-overview.png" alt="Control panel: server, datastores, services and an iSCSI drive" width="760">
+<img src="images/panel-demo.gif" alt="Control panel demo: live graphs, Check and repair now, the Drives menu and the offsite copy" width="760">
 
-<sub>The control panel. Both screenshots are from a test server.</sub>
+<sub>The control panel, recorded with simulated data.</sub>
 
 </div>
 
